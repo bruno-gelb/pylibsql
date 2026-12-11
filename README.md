@@ -134,10 +134,11 @@ server: `detect_types` and converters, and a `factory`.
 
 ### What the server refuses
 
-- **Files, journal and locking are the server's.** `PRAGMA journal_mode = …`, `busy_timeout = …`, `synchronous = …`,
-  `cache_size = …`, `temp_store = …`, `wal_checkpoint`, `optimize`, `incremental_vacuum`, `VACUUM`, `VACUUM INTO`,
-  `ANALYZE` and `ATTACH` fail with `OperationalError: unsupported statement: …`. Reading them works: `journal_mode` is
-  `wal`, `synchronous` is 1 (NORMAL), and `busy_timeout` is 100, since the server waits for locks itself.
+- **Files, journal and locking are the server's.** `PRAGMA journal_mode = …`, `busy_timeout = …`,
+  `synchronous = …`, `cache_size = …`, `temp_store = …`, `wal_checkpoint`, `optimize`, `incremental_vacuum`,
+  `VACUUM`, `VACUUM INTO`, `ANALYZE` and `ATTACH` fail with `OperationalError: unsupported statement: …`. Reading
+  them works: `journal_mode` is `wal`, `synchronous` is 1 (NORMAL), and `busy_timeout` is 100, since the server
+  waits for locks itself.
 - **Only three connection settings can be changed:** `PRAGMA foreign_keys`, `defer_foreign_keys` and `user_version`.
   Others, such as `query_only`, `recursive_triggers` and `case_sensitive_like`, are refused.
 - **No temporary tables, views or triggers:** `CREATE TEMP …` is refused. Use a CTE (`WITH …`), or a regular table
