@@ -30,6 +30,8 @@ from sqlite3 import (
     TimestampFromTicks,
     Warning,
     complete_statement,
+    sqlite_version,
+    sqlite_version_info,
 )
 from typing import Literal
 
@@ -144,5 +146,7 @@ __all__ = [
     "complete_statement",
     "connect",
     "paramstyle",
+    "sqlite_version",
+    "sqlite_version_info",
     "threadsafety",
 ]
