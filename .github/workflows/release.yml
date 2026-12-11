@@ -1,12 +1,14 @@
 # Publishes to PyPI when a version tag (v0.1.0) is pushed: builds the sdist and the wheel, then uploads them with
 # PyPI's trusted publishing. GitHub vouches for this workflow with a short-lived OIDC token, so no PyPI token is
-# stored anywhere.
+# stored anywhere. Once PyPI has them, it creates the GitHub release for the tag, with the version's section of
+# CHANGELOG.md as its notes.
 #
 # One-time setup on PyPI (by the project owner): a trusted publisher for project pylibsql-community, owner
 # bruno-gelb, repository pylibsql-community, workflow release.yml, environment pypi (in place since 2026-12-11).
 # GitHub creates the `pypi` environment on the first run.
 #
-# The tag must match the version in pyproject.toml, or nothing is built.
+# The tag must match the version in pyproject.toml, and CHANGELOG.md must have a section for the version, or nothing
+# is built and nothing reaches PyPI.
 name: release
 
 on:
@@ -33,6 +35,10 @@ jobs:
             exit 1
           fi
 
+      # release_notes.md stays out of dist/: everything in dist/ goes to PyPI
+      - name: the changelog has notes for the version
+        run: uv run --no-project python .github/scripts/release_notes.py "$(uv version --short)" > release_notes.md
+
       - name: build
         run: uv build
 
@@ -40,6 +46,12 @@ jobs:
         with:
           name: dist
           path: dist/
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release-notes
+          path: release_notes.md
           if-no-files-found: error
 
   publish:
@@ -59,3 +71,34 @@ jobs:
           path: dist/
 
       - uses: pypa/gh-action-pypi-publish@v1.14.3
+
+  # After PyPI, not before: a release on GitHub announces a version people can install. A re-run finds the release
+  # already there and leaves it alone.
+  github-release:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      # creating a release; this job checks nothing out and runs nothing from the repository
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: release-notes
+
+      - name: create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "release $TAG exists already, leaving it as it is"
+            exit 0
+          fi
+          # PEP 440 pre-releases (0.2.0a1, 0.2.0b1, 0.2.0rc1, 0.2.0.dev1) are not the latest release
+          prerelease=()
+          if [[ "$TAG" =~ [0-9](a|b|rc)[0-9]+|\.dev[0-9]+ ]]; then
+            prerelease=(--prerelease)
+          fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "${TAG#v}" \
+            --notes-file release_notes.md "${prerelease[@]}"
