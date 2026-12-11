@@ -185,6 +185,7 @@ class Cursor:
         return self.fetchone()
 
     def close(self) -> None:
+        self._connection._check_thread()
         self._closed = True
         self._rows = []
 

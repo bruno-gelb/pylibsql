@@ -39,7 +39,9 @@ from pylibsql._url import is_remote, parse_remote
 __version__ = version("pylibsql-community")
 
 apilevel = "2.0"
-threadsafety = 1
+threadsafety = 2
+"""Threads may share the module and connections (with `check_same_thread=False`), but not cursors: a connection
+serializes its own requests to the server."""
 paramstyle = "qmark"
 
 type AnyConnection = sqlite3.Connection | Connection
@@ -93,7 +95,12 @@ def connect(
         raise NotSupportedError("factory is not supported on a libSQL server connection")
     remote = parse_remote(database, auth_token)
     transport = HttpTransport(auth_token=remote.auth_token, timeout=http_timeout, client=http_client)
-    return Connection(Stream(transport, remote.url), autocommit=autocommit, isolation_level=isolation_level)
+    return Connection(
+        Stream(transport, remote.url),
+        autocommit=autocommit,
+        isolation_level=isolation_level,
+        check_same_thread=check_same_thread,
+    )
 
 
 __all__ = [
