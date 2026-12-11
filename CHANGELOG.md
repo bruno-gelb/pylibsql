@@ -1,0 +1,37 @@
+# Changelog
+
+All notable changes, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
+versions follow [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+The first usable release, planned as 0.1.0.
+
+### Added
+
+- `connect()`: a libSQL server URL (`libsql://`, `https://`, `http://`, `wss://`, `ws://`) talks Hrana 3 over HTTP;
+  anything else opens stdlib `sqlite3` with the same arguments.
+- A `sqlite3`-compatible connection and cursor: `execute`, `executemany` (one round trip), `executescript`, `fetch*`,
+  iteration, `description`, `rowcount`, `lastrowid`, `arraysize`; qmark, numbered and named parameters, `sqlite3`
+  adapters and `__conform__`, `text_factory`, `row_factory` and `Row`.
+- The transaction modes of `sqlite3`: `autocommit` True, False and legacy, `isolation_level`, `with connection:`,
+  `in_transaction`.
+- `sqlite3`'s exception classes and messages for server errors, with `sqlite_errorcode`, `sqlite_errorname`,
+  `hrana_code` and `http_status`; `ConnectionLostError`, `StreamExpiredError` and `TransactionTimeoutError`.
+- One stream per connection, renewed after it expires, with `foreign_keys` set again.
+- Thread safety (`threadsafety = 2`, `check_same_thread`), no blocking of other threads while waiting on the server,
+  and timeouts on every request (`http_timeout`).
+- `set_trace_callback`, `total_changes`, `setconfig`/`getconfig` for foreign keys, and `?mode=ro`.
+- `NotSupportedError`, with the reason, for what a server can't do: user functions, collations, authorizers,
+  progress handlers, `interrupt`, `backup`, `serialize`, `iterdump`, `blobopen`, extensions and limits.
+- A conformance suite run on stdlib `sqlite3`, on pylibsql with a file and on pylibsql with `libsql-server`, CPython's
+  own sqlite3 tests among it.
+
+## [0.0.1] - 2026-12-11
+
+### Added
+
+- The package name on PyPI. No code yet.
+
+[Unreleased]: https://github.com/bruno-gelb/pylibsql-community/compare/v0.0.1...HEAD
+[0.0.1]: https://github.com/bruno-gelb/pylibsql-community/releases/tag/v0.0.1
