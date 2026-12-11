@@ -35,7 +35,10 @@ The repository follows [trunk-based development](https://trunkbaseddevelopment.c
   checks below.
 - Work happens in small steps on short-lived branches off `main`, a day or two at most, merged into `main` through a
   pull request whose checks pass. One change per pull request; its title follows the rules for commit subjects
-  (below). No direct pushes or force-pushes to `main`.
+  (below).
+- `main` is protected: every change reaches it through a pull request whose checks pass (`checks (3.14)` and
+  `checks (3.15)`), merged with a merge commit. No force-pushes, no deleting `main`. The maintainer can bypass this
+  in an emergency; GitHub logs it.
 - Releases are tags on `main` (`v0.2.0`). A bug in a release is fixed on `main` and released as a new version; a
   published version is never changed.
 
