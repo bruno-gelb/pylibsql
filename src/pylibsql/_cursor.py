@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from pylibsql import _errors as errors
 from pylibsql import _hrana as hrana
 from pylibsql._params import bind, placeholders
+from pylibsql._row import Row
 
 if TYPE_CHECKING:
     from pylibsql._connection import Connection
@@ -198,7 +199,11 @@ class Cursor:
         if text_factory is not str:  # the server sends text decoded; text_factory takes the UTF-8 bytes, as in sqlite3
             row = tuple(text_factory(value.encode()) if isinstance(value, str) else value for value in row)
         factory = self.row_factory
-        return row if factory is None else factory(self, row)
+        if factory is None:
+            return row
+        if factory is sqlite3.Row:  # its C constructor takes only sqlite3 cursors: the same thing in Python
+            factory = Row
+        return factory(self, row)
 
     def _reset(self) -> None:
         self._description = None
