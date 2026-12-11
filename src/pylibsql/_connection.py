@@ -1,15 +1,36 @@
 """The DB-API connection to a libSQL server: like `sqlite3.Connection`, over one Hrana stream."""
 
 import sqlite3
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from types import TracebackType
 from typing import Any, Literal, Self
 
+from pylibsql import _errors as errors
 from pylibsql import _hrana as hrana
-from pylibsql._cursor import Cursor, Parameters
+from pylibsql._cursor import Cursor, Parameters, is_dml
 from pylibsql._stream import Stream
 
 type Autocommit = bool | int  # True, False or sqlite3.LEGACY_TRANSACTION_CONTROL
+
+_ISOLATION_LEVELS = ("", "DEFERRED", "IMMEDIATE", "EXCLUSIVE")
+
+
+def check_autocommit(value: object) -> Autocommit:
+    if value is True or value is False:
+        return value
+    if type(value) is int and value == sqlite3.LEGACY_TRANSACTION_CONTROL:
+        return sqlite3.LEGACY_TRANSACTION_CONTROL
+    raise ValueError("autocommit must be True, False, or sqlite3.LEGACY_TRANSACTION_CONTROL")
+
+
+def check_isolation_level(value: object) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise TypeError("isolation_level must be str or None")
+    if value.upper() not in _ISOLATION_LEVELS:
+        raise ValueError("isolation_level string must be '', 'DEFERRED', 'IMMEDIATE', or 'EXCLUSIVE'")
+    return value.upper()
 
 
 class Connection:
@@ -17,6 +38,15 @@ class Connection:
 
     Statements run on the server, on the connection's own stream (see `_stream.py`), so a transaction begun with
     `BEGIN IMMEDIATE` in one call is still open in the next.
+
+    Transactions follow sqlite3 (Python 3.12+) in all three modes:
+
+    - `autocommit=True`: SQL runs as written; `commit()` and `rollback()` do nothing.
+    - `autocommit=False`: a transaction is always open; `commit()` and `rollback()` end it and open the next. The
+      `BEGIN` is sent with the next statement rather than at once, so an idle connection holds no transaction on
+      the server (which would expire with its stream); what the code sees is the same.
+    - `autocommit=LEGACY_TRANSACTION_CONTROL` (the default): `BEGIN <isolation_level>` is sent before an INSERT,
+      UPDATE, DELETE or REPLACE outside a transaction, and `commit()` ends it; `isolation_level=None` turns this off.
     """
 
     row_factory: Callable[[Any, tuple[Any, ...]], Any] | None
@@ -26,11 +56,12 @@ class Connection:
         stream: Stream,
         *,
         autocommit: Autocommit = sqlite3.LEGACY_TRANSACTION_CONTROL,
-        isolation_level: Literal["DEFERRED", "IMMEDIATE", "EXCLUSIVE"] | None = "DEFERRED",
+        isolation_level: str | None = "",
     ) -> None:
         self._stream = stream
-        self._autocommit = autocommit
-        self._isolation_level = isolation_level
+        self._autocommit = check_autocommit(autocommit)
+        self._isolation_level = check_isolation_level(isolation_level)
+        self._pending_begin = self._autocommit is False  # sqlite3 opens the transaction in connect()
         self.row_factory = None
         self._last_insert_rowid = 0  # SQLite's value on a new connection
         self._closed = False
@@ -39,15 +70,42 @@ class Connection:
     def autocommit(self) -> Autocommit:
         return self._autocommit
 
+    @autocommit.setter
+    def autocommit(self, value: Autocommit) -> None:
+        """As in sqlite3: True commits an open transaction, False opens one, LEGACY_TRANSACTION_CONTROL leaves
+        whatever is open as it is."""
+        self._check_open()
+        value = check_autocommit(value)
+        if value is True:
+            if self._stream.in_transaction:
+                self._run_plain("COMMIT")
+            self._pending_begin = False
+        elif value is False:
+            if not self.in_transaction:
+                self._pending_begin = True
+        elif self._pending_begin:
+            self._run_plain("BEGIN")  # leaving False mode: its transaction is a real one from now on
+            self._pending_begin = False
+        self._autocommit = value
+
     @property
     def isolation_level(self) -> str | None:
         return self._isolation_level
 
+    @isolation_level.setter
+    def isolation_level(self, value: str | None) -> None:
+        """As in sqlite3: setting None commits an open transaction first."""
+        self._check_open()
+        level = check_isolation_level(value)
+        if level is None:
+            self.commit()
+        self._isolation_level = level
+
     @property
     def in_transaction(self) -> bool:
-        """Whether a transaction is open on the server, as of the last statement."""
+        """Whether a transaction is open, as of the last statement."""
         self._check_open()
-        return self._stream.in_transaction
+        return self._stream.in_transaction or self._pending_begin
 
     def cursor(self, factory: Callable[[Connection], Cursor] = Cursor) -> Cursor:
         self._check_open()
@@ -57,23 +115,24 @@ class Connection:
         return self.cursor().execute(sql, parameters)
 
     def commit(self) -> None:
-        """Commit the open transaction, if there is one. With `autocommit=True` it does nothing, as in sqlite3: a
-        transaction opened with an explicit BEGIN ends with an explicit COMMIT."""
+        """Commit the open transaction. Nothing with `autocommit=True`, as in sqlite3: a transaction opened with an
+        explicit BEGIN there ends with an explicit COMMIT. With `autocommit=False` the next one opens right after."""
         self._check_open()
-        if self._autocommit is not True and self._stream.in_transaction:
-            self.execute("COMMIT")
+        self._end("COMMIT")
 
     def rollback(self) -> None:
-        """Roll back the open transaction, if there is one. With `autocommit=True` it does nothing, as in sqlite3."""
+        """Roll back the open transaction. Nothing with `autocommit=True`; with `autocommit=False` the next
+        transaction opens right after."""
         self._check_open()
-        if self._autocommit is not True and self._stream.in_transaction:
-            self.execute("ROLLBACK")
+        self._end("ROLLBACK")
 
     def close(self) -> None:
-        """Close the connection; an open transaction is rolled back (the server discards it with the stream)."""
+        """Close the connection without committing: an open transaction is rolled back (the server discards it
+        with the stream)."""
         if self._closed:
             return
         self._closed = True
+        self._pending_begin = False
         self._stream.close()
 
     def __enter__(self) -> Self:
@@ -91,10 +150,51 @@ class Connection:
                 self.rollback()
         return False
 
-    def _run(self, requests: Sequence[hrana.Json]) -> list[hrana.StreamResult]:
+    def _run_statement(self, sql: str, request: hrana.Json) -> hrana.StreamResult:
+        """Run one statement, preceded by the BEGIN the transaction mode calls for, in the same round trip."""
         self._check_open()
-        return self._stream.run(requests)
+        begin = self._begin_for(sql)
+        # a PRAGMA after our BEGIN runs inside a transaction: not a session setting to replay
+        results = self._stream.run([*begin, request], session=not begin)
+        if begin:
+            (began, result) = results
+            if isinstance(began, hrana.Error):
+                raise errors.from_hrana(began)
+            self._pending_begin = False
+            return result
+        return results[0]
+
+    def _begin_for(self, sql: str) -> list[hrana.Json]:
+        if self._stream.in_transaction or self._autocommit is True:
+            return []
+        if self._autocommit is False:
+            return [_execute("BEGIN")] if self._pending_begin else []
+        if self._isolation_level is not None and is_dml(sql):
+            return [_execute(f"BEGIN {self._isolation_level}")]
+        return []
+
+    def _end(self, statement: Literal["COMMIT", "ROLLBACK"]) -> None:
+        if self._autocommit is True:
+            return
+        if self._autocommit is False:
+            # sqlite3 sends it unconditionally here: after an explicit COMMIT, commit() raises "no transaction is
+            # active". A BEGIN not sent yet stands for an empty transaction, which ends without a round trip.
+            if not self._pending_begin:
+                self._run_plain(statement)
+            self._pending_begin = True
+        elif self._stream.in_transaction:
+            self._run_plain(statement)
+
+    def _run_plain(self, sql: str) -> None:
+        """Run transaction control SQL as is, raising if it fails."""
+        (result,) = self._stream.run([_execute(sql)])
+        if isinstance(result, hrana.Error):
+            raise errors.from_hrana(result)
 
     def _check_open(self) -> None:
         if self._closed:
             raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
+
+
+def _execute(sql: str) -> hrana.Json:
+    return hrana.execute_request(hrana.stmt(sql, want_rows=False))

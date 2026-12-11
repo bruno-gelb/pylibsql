@@ -47,7 +47,7 @@ def test_a_url_is_a_remote_connection_without_network_io() -> None:
     connection = pylibsql.connect("libsql://db.example.com", auth_token="t", http_client=client, autocommit=True)
     assert isinstance(connection, pylibsql.Connection)
     assert connection.autocommit is True
-    assert connection.isolation_level == "DEFERRED"
+    assert connection.isolation_level == ""
     connection.close()
 
 

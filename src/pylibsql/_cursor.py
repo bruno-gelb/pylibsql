@@ -58,7 +58,7 @@ class Cursor:
             raise TypeError(f"execute() argument 1 must be str, not {type(sql).__name__}")
         args, named_args = _bind(parameters)
         statement = hrana.stmt(sql, args, named_args)
-        (result,) = self._connection._run([hrana.execute_request(statement)])
+        result = self._connection._run_statement(sql, hrana.execute_request(statement))
         self._reset()
 
         if isinstance(result, hrana.Error):
