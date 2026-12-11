@@ -184,6 +184,12 @@ def test_connect_event_listeners_run_on_each_new_connection(engine: Engine) -> N
 
 
 @pytest.mark.remote
+def test_foreign_keys_are_off_as_in_sqlite(engine: Engine) -> None:
+    with engine.connect() as connection:
+        assert connection.execute(text("PRAGMA foreign_keys")).scalar() == 0
+
+
+@pytest.mark.remote
 def test_regexp_and_floor_come_from_the_server(engine: Engine) -> None:
     with engine.connect() as connection:
         assert connection.execute(select(func.floor(2.5))).scalar() == 2

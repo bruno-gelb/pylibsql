@@ -9,6 +9,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 - A SQLAlchemy dialect, `sqlite+libsql://` (the `sqlalchemy` extra): `secure` and `authToken` from the URL, a
   `QueuePool`, the server's SQLite version, no Python `regexp` and `floor` on a server.
+- The dialect turns foreign keys off, as SQLite has them (the server turns them on), so Alembic's batch mode can
+  recreate a table that others refer to.
+- SQLAlchemy's dialect compliance suite and Alembic batch migrations, up and down, run in CI against `libsql-server`.
 - `sqlite_version` and `sqlite_version_info`, `sqlite3`'s, for code that reads them from the driver module.
 
 ## [0.1.0] - 2026-12-11

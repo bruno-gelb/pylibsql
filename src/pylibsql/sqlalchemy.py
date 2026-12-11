@@ -10,8 +10,9 @@ The URL takes the same form as sqlalchemy-libsql's, which registers the same nam
 default), `authToken` for the token, `mode=ro` for a read-only connection. Without a host, it is a file path, and the
 dialect is SQLAlchemy's own pysqlite one.
 
-On a server connection the dialect doesn't add the `regexp` and `floor` functions in Python (the server has both),
-pools connections in a `QueuePool` and reads the SQLite version from the server.
+On a server connection the dialect doesn't add the `regexp` and `floor` functions in Python (the server has both), turns
+foreign keys off (the server has them on, SQLite off), pools connections in a `QueuePool` and reads the SQLite version
+from the server.
 """
 
 from collections.abc import Callable
@@ -81,6 +82,11 @@ class SQLiteDialect_libsql(SQLiteDialect_pysqlite):
         def connect(dbapi_connection: Any) -> None:
             if not isinstance(dbapi_connection, Connection):
                 local(dbapi_connection)
+                return
+            # the server turns foreign keys on, SQLite has them off: off, as with pysqlite, so code written for
+            # sqlite:// runs the same (Alembic's batch mode drops tables that others refer to). A "connect" listener
+            # that turns them on runs after this, as with SQLite.
+            dbapi_connection.execute("PRAGMA foreign_keys = OFF")
 
         return connect
 
