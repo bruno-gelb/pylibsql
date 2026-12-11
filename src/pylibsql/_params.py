@@ -6,6 +6,7 @@ and `bind()` checks the parameters against it with sqlite3's errors, adapts each
 (`sqlite3.register_adapter`, `__conform__`) and returns them as Hrana args.
 """
 
+import base64
 import sqlite3
 from collections.abc import Callable
 from typing import Any
@@ -19,14 +20,63 @@ nameless `?` and for an index no placeholder takes."""
 _BASE_TYPES = (int, float, str, bytearray)
 
 
+type Span = tuple[int, int, int]
+"""Where a placeholder is in the SQL, and its index: (start, end, index)."""
+
+
 def placeholders(sql: str) -> Placeholders | None:
     """The parameters of the one statement in `sql`, numbered as SQLite numbers them.
 
     None if more than whitespace and comments follows the first `;`: that is a second statement (or a trigger body,
     whose `;` would need SQLite's parser to tell apart), and the server is left to refuse or run it.
     """
-    names: set[str] = set()
+    scanned = _scan(sql)
+    return None if scanned is None else scanned[0]
+
+
+def expand(sql: str, args: list[hrana.Json], named_args: dict[str, hrana.Json]) -> str:
+    """The statement with its parameters written in as SQL literals, as SQLite's `sqlite3_expanded_sql()` writes
+    them: what sqlite3 hands a trace callback."""
+    scanned = _scan(sql)
+    if scanned is None:
+        return sql
+    slots, spans = scanned
+    values: dict[int, hrana.Json] = dict(enumerate(args, start=1))
+    for index, name in enumerate(slots, start=1):
+        if name is not None and name in named_args:
+            values[index] = named_args[name]
+    parts: list[str] = []
+    position = 0
+    for start, end, index in spans:
+        parts += [sql[position:start], _literal(values.get(index))]
+        position = end
+    parts.append(sql[position:])
+    return "".join(parts)
+
+
+def _literal(value: hrana.Json | None) -> str:
+    match value:
+        case {"type": "integer", "value": number}:
+            return str(number)
+        case {"type": "float", "value": number}:
+            text = f"{number:.15g}"  # SQLite's %!.15g: always with a decimal point
+            if "." not in text and text[-1:].isdigit():  # not inf or nan
+                mantissa, e, exponent = text.partition("e")
+                text = f"{mantissa}.0{e}{exponent}"
+            return text
+        case {"type": "text", "value": text}:
+            return "'" + str(text).replace("'", "''") + "'"
+        case {"type": "blob", "base64": str(data)}:
+            return "x'" + base64.b64decode(data + "=" * (-len(data) % 4)).hex() + "'"
+        case _:
+            return "NULL"
+
+
+def _scan(sql: str) -> tuple[Placeholders, list[Span]] | None:
+    """The statement's parameters by index, and where each placeholder is; None if a second statement follows."""
+    names: dict[str, int] = {}
     slots: dict[int, str | None] = {}
+    spans: list[Span] = []
     count = 0
     i, end = 0, len(sql)
     ended = False
@@ -61,6 +111,7 @@ def placeholders(sql: str) -> Placeholders | None:
                 index = count + 1
                 slots[index] = None
             count = max(count, index)
+            spans.append((i, j, index))
             i = j
         elif char in ":@$":
             j = _skip_name(sql, i + 1, dollar=char == "$")
@@ -70,14 +121,15 @@ def placeholders(sql: str) -> Placeholders | None:
             name = sql[i:j]
             if name not in names:
                 count += 1
-                names.add(name)
+                names[name] = count
                 slots[count] = name
+            spans.append((i, j, names[name]))
             i = j
         elif _is_id_char(char):
             i = _skip_name(sql, i, dollar=False)
         else:
             i += 1
-    return [slots.get(index) for index in range(1, count + 1)]
+    return [slots.get(index) for index in range(1, count + 1)], spans
 
 
 def bind(sql: str, parameters: object) -> tuple[list[hrana.Json], dict[str, hrana.Json]]:

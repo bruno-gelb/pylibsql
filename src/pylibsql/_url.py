@@ -15,6 +15,7 @@ class Remote:
 
     url: str
     auth_token: str | None = field(default=None, repr=False)
+    read_only: bool = False
 
 
 def is_remote(database: object) -> bool:
@@ -27,9 +28,10 @@ def is_remote(database: object) -> bool:
 def parse_remote(database: str, auth_token: str | None = None) -> Remote:
     """The server a `libsql://`, `https://`, `http://`, `wss://` or `ws://` URL names.
 
-    Query parameters: `authToken` (the same as the `auth_token` argument; give one or the other) and, for
-    `libsql://` only, `tls=0` for a server without TLS (a local `libsql-server`). Anything else in the query, a user
-    name or password, or a fragment is refused rather than ignored.
+    Query parameters: `authToken` (the same as the `auth_token` argument; give one or the other), `mode=ro` for a
+    read-only connection (`rw` and `rwc` are the default), and, for `libsql://` only, `tls=0` for a server without
+    TLS (a local `libsql-server`). Anything else in the query, a user name or password, or a fragment is refused
+    rather than ignored.
     """
     parts = urlsplit(database)
     scheme = parts.scheme.lower()
@@ -44,10 +46,15 @@ def parse_remote(database: str, auth_token: str | None = None) -> Remote:
 
     http_scheme = _REMOTE_SCHEMES[scheme]
     query_token = None
+    read_only = False
     for name, value in parse_qsl(parts.query, keep_blank_values=True):
         match name:
             case "authToken":
                 query_token = value
+            case "mode":
+                if value not in ("ro", "rw", "rwc"):
+                    raise _error(f"mode must be ro, rw or rwc on a libSQL server, not {value!r}")
+                read_only = value == "ro"
             case "tls" if scheme == "libsql":
                 if value not in ("0", "1"):
                     raise _error(f"tls must be 0 or 1, not {value!r}")
@@ -58,7 +65,7 @@ def parse_remote(database: str, auth_token: str | None = None) -> Remote:
         raise _error("the token is given twice: as authToken in the URL and as auth_token")
 
     url = urlunsplit((http_scheme, parts.netloc, parts.path.rstrip("/"), "", ""))
-    return Remote(url=url, auth_token=auth_token if auth_token is not None else query_token)
+    return Remote(url=url, auth_token=auth_token if auth_token is not None else query_token, read_only=read_only)
 
 
 def follow_base_url(current: str, base_url: str | None) -> str:

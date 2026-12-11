@@ -100,6 +100,7 @@ def connect(
         autocommit=autocommit,
         isolation_level=isolation_level,
         check_same_thread=check_same_thread,
+        read_only=remote.read_only,
     )
 
 

@@ -113,11 +113,18 @@ def connect(backend: str, request: pytest.FixtureRequest, tmp_path: Path) -> Ite
     else:
         database = tmp_path / "test.db"
 
-    def open_connection(**kwargs: object) -> AnyConnection:
+    def open_connection(*, read_only: bool = False, **kwargs: object) -> AnyConnection:
+        """`read_only=True` opens it with mode=ro: a `file:` URI for a file, a URL parameter for the server."""
+        target: str | Path = database
+        if read_only and backend == "remote":
+            target = f"{database}?mode=ro"
+        elif read_only:
+            target = f"file:{database}?mode=ro"
+            kwargs["uri"] = True
         if backend == "sqlite3":
-            connection: AnyConnection = sqlite3.connect(database, **kwargs)  # ty: ignore[no-matching-overload]
+            connection: AnyConnection = sqlite3.connect(target, **kwargs)  # ty: ignore[no-matching-overload]
         else:
-            connection = pylibsql.connect(database, **kwargs)  # ty: ignore[invalid-argument-type]
+            connection = pylibsql.connect(target, **kwargs)  # ty: ignore[invalid-argument-type]
         opened.append(connection)
         return connection
 
