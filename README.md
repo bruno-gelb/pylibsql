@@ -1,10 +1,10 @@
 # pylibsql
 
-Not to be confused with [libsql/pylibsql](https://github.com/libsql/pylibsql), a 2023 C binding for local libSQL files
-that was never released on PyPI: this package is a separate, pure-Python driver for libSQL servers.
-
 A pure-Python, `sqlite3`-compatible DB-API 2.0 driver for [libSQL](https://github.com/tursodatabase/libsql) servers
 over the Hrana protocol (HTTP), with a SQLAlchemy dialect to follow.
+
+Not to be confused with [libsql/pylibsql](https://github.com/libsql/pylibsql), a 2023 C binding for local libSQL files
+that was never released on PyPI: this package is a separate, pure-Python driver for libSQL servers.
 
 On PyPI as `pylibsql-community`, imported as `pylibsql`:
 
