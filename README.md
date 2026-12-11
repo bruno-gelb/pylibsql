@@ -1,5 +1,12 @@
 # pylibsql
 
+[![PyPI](https://img.shields.io/pypi/v/pylibsql-community?label=PyPI)](https://pypi.org/project/pylibsql-community/)
+[![python](https://img.shields.io/pypi/pyversions/pylibsql-community?label=python)](https://pypi.org/project/pylibsql-community/)
+[![license](https://img.shields.io/github/license/bruno-gelb/pylibsql-community?color=orange)](https://github.com/bruno-gelb/pylibsql-community/blob/main/LICENSE)
+[![build](https://img.shields.io/github/actions/workflow/status/bruno-gelb/pylibsql-community/ci.yml?branch=main&label=build)](https://github.com/bruno-gelb/pylibsql-community/actions/workflows/ci.yml?query=branch%3Amain)
+[![tests](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fbruno-gelb%2Fpylibsql-community%2Fbadges%2Ftests.json)](https://github.com/bruno-gelb/pylibsql-community/actions/workflows/ci.yml?query=branch%3Amain)
+[![coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fbruno-gelb%2Fpylibsql-community%2Fbadges%2Fcoverage.json)](https://github.com/bruno-gelb/pylibsql-community/actions/workflows/ci.yml?query=branch%3Amain)
+
 A pure-Python, `sqlite3`-compatible DB-API 2.0 driver for [libSQL](https://github.com/tursodatabase/libsql) servers
 over the Hrana protocol (HTTP), with a SQLAlchemy dialect to follow.
 
