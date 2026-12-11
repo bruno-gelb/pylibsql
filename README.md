@@ -8,8 +8,18 @@ that was never released on PyPI: this package is a separate, pure-Python driver 
 A pure-Python, `sqlite3`-compatible DB-API 2.0 driver for [libSQL](https://github.com/tursodatabase/libsql) servers
 over the Hrana protocol (HTTP), with a SQLAlchemy dialect to follow.
 
+On PyPI as `pylibsql-community`, imported as `pylibsql`:
+
+```sh
+pip install pylibsql-community
+```
+
+```python
+import pylibsql
+```
+
 Work in progress, not usable yet: 0.0.1 only claims the name. See the
-[0.1.0 milestone](https://github.com/bruno-gelb/pylibsql/milestone/1).
+[0.1.0 milestone](https://github.com/bruno-gelb/pylibsql-community/milestone/1).
 
 ## Development
 

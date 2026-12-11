@@ -116,7 +116,7 @@ wheels = [
 ]
 
 [[package]]
-name = "pylibsql"
+name = "pylibsql-community"
 version = "0.0.1"
 source = { editable = "." }
 dependencies = [

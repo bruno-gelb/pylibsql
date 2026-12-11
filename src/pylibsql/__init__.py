@@ -2,6 +2,6 @@
 
 from importlib.metadata import version
 
-__version__ = version("pylibsql")
+__version__ = version("pylibsql-community")
 
 __all__ = ["__version__"]

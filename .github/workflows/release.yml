@@ -2,8 +2,9 @@
 # PyPI's trusted publishing. GitHub vouches for this workflow with a short-lived OIDC token, so no PyPI token is
 # stored anywhere.
 #
-# One-time setup on PyPI (by the project owner): a trusted publisher for owner bruno-gelb, repository pylibsql,
-# workflow release.yml, environment pypi. GitHub creates the `pypi` environment on the first run.
+# One-time setup on PyPI (by the project owner): a trusted publisher for project pylibsql-community, owner
+# bruno-gelb, repository pylibsql-community, workflow release.yml, environment pypi (in place since 2026-12-11).
+# GitHub creates the `pypi` environment on the first run.
 #
 # The tag must match the version in pyproject.toml, or nothing is built.
 name: release
@@ -47,7 +48,7 @@ jobs:
     timeout-minutes: 10
     environment:
       name: pypi
-      url: https://pypi.org/project/pylibsql/
+      url: https://pypi.org/project/pylibsql-community/
     permissions:
       # the OIDC token for trusted publishing; nothing else in this job can write anywhere
       id-token: write
