@@ -1,12 +1,14 @@
 """The DB-API cursor of a remote connection: runs statements on the connection's stream and hands out their rows."""
 
+import operator
 import sqlite3
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 from pylibsql import _errors as errors
 from pylibsql import _hrana as hrana
-from pylibsql._params import bind, placeholders
+from pylibsql._params import bind, one_statement, placeholders
 from pylibsql._row import Row
 
 if TYPE_CHECKING:
@@ -18,15 +20,17 @@ type Parameters = Sequence[object] | Mapping[str, object]
 _DML_KEYWORDS = ("insert", "update", "delete", "replace")
 
 
+_ARRAYSIZE: Any = object()  # fetchmany() without a size
+
+
 class Cursor:
     """Like `sqlite3.Cursor`. Results are fetched whole when the statement runs, then handed out from memory."""
 
-    arraysize: int
     row_factory: Callable[[Any, tuple[Any, ...]], Any] | None
 
     def __init__(self, connection: Connection) -> None:
         self._connection = connection
-        self.arraysize = 1
+        self._arraysize = 1
         self.row_factory = connection.row_factory
         self._description: Description | None = None
         self._rowcount = -1
@@ -34,6 +38,15 @@ class Cursor:
         self._rows: list[tuple[hrana.Value, ...]] = []
         self._position = 0
         self._closed = False
+        self._busy = False
+
+    @property
+    def arraysize(self) -> int:
+        return self._arraysize
+
+    @arraysize.setter
+    def arraysize(self, value: int) -> None:
+        self._arraysize = _uint32(value, "Python int too large to convert to C uint32_t")
 
     @property
     def connection(self) -> Connection:
@@ -55,9 +68,14 @@ class Cursor:
         return self._lastrowid
 
     def execute(self, sql: str, parameters: Parameters = (), /) -> Cursor:
+        with self._in_use():
+            return self._execute(sql, parameters)
+
+    def _execute(self, sql: str, parameters: Parameters) -> Cursor:
         self._check_open()
         if not isinstance(sql, str):
             raise TypeError(f"execute() argument 1 must be str, not {type(sql).__name__}")
+        sql = one_statement(_checked(sql))
         args, named_args = bind(sql, parameters)
         statement = hrana.stmt(sql, args, named_args or None)
         result = self._connection._run_statement(sql, hrana.execute_request(statement))
@@ -84,10 +102,15 @@ class Cursor:
         """Run a DML statement once per parameter set, like sqlite3: in one round trip, as a Hrana batch whose
         every step runs only if the one before succeeded, so it stops at the first failing row. `rowcount` is the
         total; `lastrowid` is left as it was."""
+        with self._in_use():
+            return self._executemany(sql, seq_of_parameters)
+
+    def _executemany(self, sql: str, seq_of_parameters: Iterable[Parameters]) -> Cursor:
         self._check_open()
         if not isinstance(sql, str):
             raise TypeError(f"executemany() argument 1 must be str, not {type(sql).__name__}")
         self._reset()
+        sql = one_statement(_checked(sql))
         connection = self._connection
         if not is_dml(sql) and placeholders(sql) is not None:
             self._refuse_read_only(sql)
@@ -151,6 +174,18 @@ class Cursor:
             raise errors.from_hrana(script, sql=sql_script)
         return self
 
+    @contextmanager
+    def _in_use(self) -> Generator[None]:
+        """Refuse a statement on this cursor while another is being prepared on it (from a parameter generator or
+        a `__conform__`), as sqlite3 does."""
+        if self._busy:
+            raise sqlite3.ProgrammingError("Recursive use of cursors not allowed.")
+        self._busy = True
+        try:
+            yield
+        finally:
+            self._busy = False
+
     def _refuse_read_only(self, sql: str) -> None:
         """sqlite3 refuses a read-only statement in executemany() (SQLite's flag: a query, BEGIN, empty SQL; DDL and
         PRAGMA assignments pass). Statements that start with INSERT, UPDATE, DELETE or REPLACE never are, so only
@@ -169,10 +204,11 @@ class Cursor:
         self._position += 1
         return self._make_row(row)
 
-    def fetchmany(self, size: int | None = None) -> list[Any]:
+    def fetchmany(self, size: int = _ARRAYSIZE) -> list[Any]:
+        """`size` defaults to `arraysize`, as in sqlite3."""
+        count = self._arraysize if size is _ARRAYSIZE else _uint32(size, "Python int too large for C uint32_t")
         self._check_open()
-        count = self.arraysize if size is None else size
-        end = min(self._position + max(count, 0), len(self._rows))
+        end = min(self._position + count, len(self._rows))
         rows = self._rows[self._position : end]
         self._position = end
         return [self._make_row(row) for row in rows]
@@ -224,6 +260,24 @@ class Cursor:
         self._connection._check_open()
         if self._closed:
             raise sqlite3.ProgrammingError("Cannot operate on a closed cursor.")
+
+
+def _checked(sql: str) -> str:
+    """SQL that SQLite could take: no NUL, nothing that can't be UTF-8 (UnicodeEncodeError), as in sqlite3."""
+    if "\0" in sql:
+        raise sqlite3.ProgrammingError("the query contains a null character")
+    sql.encode()
+    return sql
+
+
+def _uint32(value: object, overflow: str) -> int:
+    """`value` as sqlite3 takes a row count: an int that fits a C uint32_t."""
+    number = operator.index(value)  # ty: ignore[invalid-argument-type]
+    if number < 0:
+        raise ValueError("Cannot convert negative int")
+    if number > 0xFFFFFFFF:
+        raise OverflowError(overflow)
+    return number
 
 
 def is_dml(sql: str) -> bool:

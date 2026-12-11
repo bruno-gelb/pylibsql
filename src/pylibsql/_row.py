@@ -1,7 +1,7 @@
 """`Row`: sqlite3.Row in Python, for remote cursors (sqlite3's own class takes only sqlite3 cursors)."""
 
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -68,3 +68,6 @@ class Row:
 
 
 Row.__module__ = "pylibsql"
+
+
+Sequence.register(Row)  # as sqlite3 registers its Row

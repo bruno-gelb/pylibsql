@@ -26,13 +26,19 @@ def test_empty_database_drops_everything(server_client: httpx.Client, server_url
         execute("CREATE VIEW children AS SELECT * FROM child"),
         execute("CREATE TRIGGER no_delete BEFORE DELETE ON parent BEGIN SELECT RAISE(ABORT, 'no'); END"),
         execute("CREATE VIRTUAL TABLE search USING fts5 (body)"),
+        execute("CREATE TABLE counted (id INTEGER PRIMARY KEY AUTOINCREMENT)"),
+        execute("INSERT INTO counted DEFAULT VALUES"),
         execute("PRAGMA user_version = 7"),
     )
 
     empty_database(server_client)
 
-    tables, version = pipeline(
-        server_client, execute("SELECT count(*) FROM sqlite_schema"), execute("PRAGMA user_version")
+    tables, sequences, version = pipeline(
+        server_client,
+        execute("SELECT name FROM sqlite_schema WHERE name != 'sqlite_sequence'"),
+        execute("SELECT count(*) FROM sqlite_sequence"),
+        execute("PRAGMA user_version"),
     )
-    assert tables["result"]["rows"] == [[{"type": "integer", "value": "0"}]]
+    assert tables["result"]["rows"] == []
+    assert sequences["result"]["rows"] == [[{"type": "integer", "value": "0"}]]
     assert version["result"]["rows"] == [[{"type": "integer", "value": "0"}]]

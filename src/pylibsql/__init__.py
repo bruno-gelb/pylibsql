@@ -7,13 +7,17 @@ runs on a local file and on a server.
 The exceptions are stdlib sqlite3's own classes: `pylibsql.IntegrityError is sqlite3.IntegrityError`.
 """
 
+import datetime
 import sqlite3
 from importlib.metadata import version
 from os import PathLike
 from sqlite3 import (
     LEGACY_TRANSACTION_CONTROL,
+    Binary,
     DatabaseError,
     DataError,
+    Date,
+    DateFromTicks,
     Error,
     IntegrityError,
     InterfaceError,
@@ -21,6 +25,9 @@ from sqlite3 import (
     NotSupportedError,
     OperationalError,
     ProgrammingError,
+    Time,
+    TimeFromTicks,
+    TimestampFromTicks,
     Warning,
     complete_statement,
 )
@@ -104,14 +111,19 @@ def connect(
     )
 
 
+Timestamp = datetime.datetime  # sqlite3's own, which its type stubs leave out
+
 __all__ = [
     "LEGACY_TRANSACTION_CONTROL",
     "AnyConnection",
+    "Binary",
     "Connection",
     "ConnectionLostError",
     "Cursor",
     "DataError",
     "DatabaseError",
+    "Date",
+    "DateFromTicks",
     "Error",
     "IntegrityError",
     "InterfaceError",
@@ -121,6 +133,10 @@ __all__ = [
     "ProgrammingError",
     "Row",
     "StreamExpiredError",
+    "Time",
+    "TimeFromTicks",
+    "Timestamp",
+    "TimestampFromTicks",
     "TransactionTimeoutError",
     "Warning",
     "__version__",

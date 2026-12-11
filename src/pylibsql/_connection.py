@@ -45,9 +45,12 @@ def check_isolation_level(value: object) -> str | None:
         return None
     if not isinstance(value, str):
         raise TypeError("isolation_level must be str or None")
-    if value.upper() not in _ISOLATION_LEVELS:
+    if "\0" in value:
+        raise ValueError("embedded null character")
+    level = str.upper(value)  # not a subclass's own upper()
+    if level not in _ISOLATION_LEVELS:
         raise ValueError("isolation_level string must be '', 'DEFERRED', 'IMMEDIATE', or 'EXCLUSIVE'")
-    return value.upper()
+    return level
 
 
 class Connection:
@@ -119,14 +122,22 @@ class Connection:
         if value is True:
             if self._stream.in_transaction:
                 self._run_plain("COMMIT")
+            elif self._pending_begin:
+                self._trace_sql("COMMIT")  # sqlite3 commits the transaction it holds open
             self._pending_begin = False
         elif value is False:
             if not self.in_transaction:
                 self._pending_begin = True
+                self._trace_sql("BEGIN")
         elif self._pending_begin:
-            self._run_plain("BEGIN")  # leaving False mode: its transaction is a real one from now on
+            # leaving False mode: its transaction is a real one from now on (traced already, when it began)
+            self._run_plain("BEGIN", trace=False)
             self._pending_begin = False
         self._autocommit = value
+
+    @autocommit.deleter
+    def autocommit(self) -> None:
+        raise AttributeError("cannot delete autocommit attribute")
 
     @property
     def isolation_level(self) -> str | None:
@@ -141,6 +152,10 @@ class Connection:
         if level is None:
             self.commit()
         self._isolation_level = level
+
+    @isolation_level.deleter
+    def isolation_level(self) -> None:
+        raise AttributeError("cannot delete attribute")
 
     @property
     def in_transaction(self) -> bool:
@@ -173,6 +188,8 @@ class Connection:
         self._check_thread()
         if self._closed:
             return
+        if self._autocommit is False:
+            self._trace_sql("ROLLBACK")  # sqlite3 rolls back explicitly here; the server discards it with the stream
         self._closed = True
         self._pending_begin = False
         self._stream.close()
@@ -326,7 +343,9 @@ class Connection:
         sent = [*prefix, *requests]
         results = self._stream.run(sent, session=not prefix)
         if self._trace is not None:
-            self._call_trace(sent[: len(sent) - internal], results)
+            # the BEGIN that autocommit=False sends late was traced when sqlite3 would have sent it
+            deferred = len(prefix) if self._autocommit is False and self._pending_begin else 0
+            self._call_trace(sent[deferred : len(sent) - internal], results[deferred:])
         for result in results[: len(prefix)]:
             if isinstance(result, hrana.Error):
                 raise errors.from_hrana(result)
@@ -349,9 +368,12 @@ class Connection:
         if self._autocommit is False:
             # sqlite3 sends it unconditionally here: after an explicit COMMIT, commit() raises "no transaction is
             # active". A BEGIN not sent yet stands for an empty transaction, which ends without a round trip.
-            if not self._pending_begin:
+            if self._pending_begin:
+                self._trace_sql(statement)  # what sqlite3 would have sent, for the trace callback
+            else:
                 self._run_plain(statement)
             self._pending_begin = True
+            self._trace_sql("BEGIN")
         elif self._stream.in_transaction:
             self._run_plain(statement)
 
@@ -362,15 +384,18 @@ class Connection:
             raise errors.from_hrana(result)
 
     def _call_trace(self, requests: list[hrana.Json], results: list[hrana.StreamResult]) -> None:
+        for request, result in zip(requests, results, strict=False):
+            for sql in _statements_run(request, result):
+                self._trace_sql(sql)
+
+    def _trace_sql(self, sql: str) -> None:
         callback = self._trace
         if callback is None:
             return
-        for request, result in zip(requests, results, strict=False):
-            for sql in _statements_run(request, result):
-                try:
-                    callback(sql)
-                except Exception:  # noqa: BLE001, S110 (sqlite3 ignores them too)
-                    pass
+        try:
+            callback(sql)
+        except Exception:  # noqa: BLE001, S110 (sqlite3 ignores them too)
+            pass
 
     def _check_open(self) -> None:
         self._check_thread()

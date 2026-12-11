@@ -81,6 +81,9 @@ def empty_database(client: httpx.Client) -> None:
         for kind, name in objects
         if not name.startswith("sqlite_")
     ]
+    # sqlite_sequence (AUTOINCREMENT's counters) can't be dropped, only emptied
+    if ("table", "sqlite_sequence") in objects:
+        drops.append(execute("DELETE FROM sqlite_sequence"))
     pipeline(client, execute("PRAGMA foreign_keys = OFF"), *drops, execute("PRAGMA user_version = 0"))
 
 
