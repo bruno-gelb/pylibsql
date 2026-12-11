@@ -1,6 +1,7 @@
 """The DB-API connection to a libSQL server: like `sqlite3.Connection`, over one Hrana stream."""
 
 import sqlite3
+import threading
 from collections.abc import Callable, Iterable
 from types import TracebackType
 from typing import Any, Literal, Self
@@ -59,8 +60,11 @@ class Connection:
         *,
         autocommit: Autocommit = sqlite3.LEGACY_TRANSACTION_CONTROL,
         isolation_level: str | None = "",
+        check_same_thread: bool = True,
     ) -> None:
         self._stream = stream
+        self._check_same_thread = check_same_thread
+        self._thread = threading.get_ident()
         self._autocommit = check_autocommit(autocommit)
         self._isolation_level = check_isolation_level(isolation_level)
         self._pending_begin = self._autocommit is False  # sqlite3 opens the transaction in connect()
@@ -71,6 +75,7 @@ class Connection:
 
     @property
     def autocommit(self) -> Autocommit:
+        self._check_open()
         return self._autocommit
 
     @autocommit.setter
@@ -93,6 +98,7 @@ class Connection:
 
     @property
     def isolation_level(self) -> str | None:
+        self._check_closed()
         return self._isolation_level
 
     @isolation_level.setter
@@ -107,7 +113,7 @@ class Connection:
     @property
     def in_transaction(self) -> bool:
         """Whether a transaction is open, as of the last statement."""
-        self._check_open()
+        self._check_closed()
         return self._stream.in_transaction or self._pending_begin
 
     def cursor(self, factory: Callable[[Connection], Cursor] = Cursor) -> Cursor:
@@ -132,6 +138,7 @@ class Connection:
     def close(self) -> None:
         """Close the connection without committing: an open transaction is rolled back (the server discards it
         with the stream)."""
+        self._check_thread()
         if self._closed:
             return
         self._closed = True
@@ -146,6 +153,7 @@ class Connection:
     ) -> Literal[False]:
         """Like sqlite3: commit on success, roll back on an exception; nothing at all with `autocommit=True`. The
         connection stays open."""
+        self._check_open()
         if self._autocommit is not True:
             if kind is None:
                 self.commit()
@@ -216,8 +224,20 @@ class Connection:
             raise errors.from_hrana(result)
 
     def _check_open(self) -> None:
+        self._check_thread()
+        self._check_closed()
+
+    def _check_closed(self) -> None:
         if self._closed:
             raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
+
+    def _check_thread(self) -> None:
+        """sqlite3's `check_same_thread`: by default only the thread that opened a connection may use it."""
+        if self._check_same_thread and (current := threading.get_ident()) != self._thread:
+            raise sqlite3.ProgrammingError(
+                "SQLite objects created in a thread can only be used in that same thread. The object was created "
+                f"in thread id {self._thread} and this is thread id {current}."
+            )
 
 
 def _execute(sql: str) -> hrana.Json:
