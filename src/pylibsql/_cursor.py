@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 from pylibsql import _errors as errors
 from pylibsql import _hrana as hrana
+from pylibsql._params import bind
 
 if TYPE_CHECKING:
     from pylibsql._connection import Connection
@@ -56,8 +57,8 @@ class Cursor:
         self._check_open()
         if not isinstance(sql, str):
             raise TypeError(f"execute() argument 1 must be str, not {type(sql).__name__}")
-        args, named_args = _bind(parameters)
-        statement = hrana.stmt(sql, args, named_args)
+        args, named_args = bind(sql, parameters)
+        statement = hrana.stmt(sql, args, named_args or None)
         result = self._connection._run_statement(sql, hrana.execute_request(statement))
         self._reset()
 
@@ -120,6 +121,9 @@ class Cursor:
         """Required by DB-API; does nothing, as in sqlite3."""
 
     def _make_row(self, row: tuple[hrana.Value, ...]) -> Any:
+        text_factory = self._connection.text_factory
+        if text_factory is not str:  # the server sends text decoded; text_factory takes the UTF-8 bytes, as in sqlite3
+            row = tuple(text_factory(value.encode()) if isinstance(value, str) else value for value in row)
         factory = self.row_factory
         return row if factory is None else factory(self, row)
 
@@ -133,13 +137,6 @@ class Cursor:
         self._connection._check_open()
         if self._closed:
             raise sqlite3.ProgrammingError("Cannot operate on a closed cursor.")
-
-
-def _bind(parameters: Parameters) -> tuple[list[hrana.Json], dict[str, hrana.Json] | None]:
-    """Positional parameters as Hrana args, or named ones (a mapping) as named args."""
-    if isinstance(parameters, Mapping):
-        return [], {name: hrana.encode_value(value) for name, value in parameters.items()}
-    return [hrana.encode_value(value) for value in parameters], None
 
 
 def is_dml(sql: str) -> bool:
