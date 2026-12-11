@@ -1,0 +1,14 @@
+# The libSQL server the tests run against (the same image as the CI service container, .github/workflows/ci.yml):
+#
+#   docker compose up -d
+#   uv run pytest
+#
+# The tests find it at PYLIBSQL_TEST_URL, http://127.0.0.1:8080 by default, and wait for /health themselves (the
+# image has no curl for a healthcheck). Its data lives in the container only: `docker compose down` throws it away,
+# and the tests empty the database before each test anyway.
+services:
+  libsql:
+    # sqld 0.24.33, pinned by digest; the same image as the CI service container: bump them together
+    image: ghcr.io/tursodatabase/libsql-server:latest@sha256:6dd3eb276d9d3604e4a48ac4a999a2e267814732d57d7e94c04ba71482333a67
+    ports:
+      - "127.0.0.1:8080:8080"

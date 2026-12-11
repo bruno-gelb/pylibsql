@@ -1,0 +1,86 @@
+"""Shared fixtures: the libsql-server the remote tests run against.
+
+The server is found at PYLIBSQL_TEST_URL (default http://127.0.0.1:8080; `docker compose up -d` starts one). If it
+can't be reached, remote tests are skipped, unless PYLIBSQL_REQUIRE_SERVER is set (CI sets it), where they fail.
+
+Every remote test gets an empty database: the fixture drops every table, view and trigger and resets
+`user_version` before the test.
+"""
+
+import os
+import time
+from collections.abc import Iterator
+
+import httpx
+import pytest
+
+SERVER_URL = os.environ.get("PYLIBSQL_TEST_URL", "http://127.0.0.1:8080").rstrip("/")
+REQUIRE_SERVER = bool(os.environ.get("PYLIBSQL_REQUIRE_SERVER"))
+WAIT_SECONDS = 30.0
+
+
+def pipeline(client: httpx.Client, *requests: dict) -> list[dict]:
+    """Run Hrana requests on a new stream and close it; raise if any of them failed."""
+    body = {"baton": None, "requests": [*requests, {"type": "close"}]}
+    response = client.post("/v3/pipeline", json=body)
+    response.raise_for_status()
+    results = response.json()["results"]
+    for result in results:
+        if result["type"] != "ok":
+            raise AssertionError(f"Hrana request failed: {result['error']}")
+    return [result["response"] for result in results[:-1]]
+
+
+def execute(sql: str) -> dict:
+    return {"type": "execute", "stmt": {"sql": sql}}
+
+
+def _wait_for_server(client: httpx.Client) -> str | None:
+    """None once the server answers /health, or why it doesn't."""
+    deadline = time.monotonic() + WAIT_SECONDS
+    while True:
+        try:
+            if client.get("/health").status_code == 200:
+                return None
+            reason = "/health is not 200"
+        except httpx.TransportError as error:
+            reason = f"{type(error).__name__}: {error}"
+        if time.monotonic() > deadline or not REQUIRE_SERVER:
+            return reason
+        time.sleep(0.5)
+
+
+@pytest.fixture(scope="session")
+def server_client() -> Iterator[httpx.Client]:
+    with httpx.Client(base_url=SERVER_URL, timeout=10.0) as client:
+        reason = _wait_for_server(client)
+        if reason is not None:
+            message = f"no libsql-server at {SERVER_URL} ({reason}); start one with `docker compose up -d`"
+            if REQUIRE_SERVER:
+                pytest.fail(message)
+            pytest.skip(message)
+        yield client
+
+
+def empty_database(client: httpx.Client) -> None:
+    (schema,) = pipeline(
+        client, execute("SELECT type, name FROM sqlite_schema WHERE type IN ('table', 'view', 'trigger')")
+    )
+    rows = schema["result"]["rows"]
+    # tables last, so their triggers and the views over them go first; shadow tables of virtual tables vanish with
+    # them, hence IF EXISTS
+    order = {"trigger": 0, "view": 1, "table": 2}
+    objects = sorted(((kind["value"], name["value"]) for kind, name in rows), key=lambda item: order[item[0]])
+    drops = [
+        execute(f'DROP {kind.upper()} IF EXISTS "{name.replace('"', '""')}"')
+        for kind, name in objects
+        if not name.startswith("sqlite_")
+    ]
+    pipeline(client, execute("PRAGMA foreign_keys = OFF"), *drops, execute("PRAGMA user_version = 0"))
+
+
+@pytest.fixture
+def server_url(server_client: httpx.Client) -> str:
+    """The URL of an empty libsql-server database."""
+    empty_database(server_client)
+    return SERVER_URL
