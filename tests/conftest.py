@@ -84,7 +84,10 @@ def empty_database(client: httpx.Client) -> None:
     # sqlite_sequence (AUTOINCREMENT's counters) can't be dropped, only emptied
     if ("table", "sqlite_sequence") in objects:
         drops.append(execute("DELETE FROM sqlite_sequence"))
-    pipeline(client, execute("PRAGMA foreign_keys = OFF"), *drops, execute("PRAGMA user_version = 0"))
+    pipeline(client, execute("PRAGMA foreign_keys = OFF"), *drops)
+    # a hosted libSQL service may refuse to set user_version (and keep it at 0): not an error here
+    body = {"baton": None, "requests": [execute("PRAGMA user_version = 0"), {"type": "close"}]}
+    client.post("/v3/pipeline", json=body).raise_for_status()
 
 
 @pytest.fixture

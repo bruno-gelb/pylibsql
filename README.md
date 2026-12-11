@@ -19,12 +19,6 @@ On PyPI as `pylibsql-community`, imported as `pylibsql`. Python 3.14 or newer; t
 pip install pylibsql-community
 ```
 
-0.1.0 is not on PyPI yet (0.0.1 there only claims the name); until it is, install from GitHub:
-
-```sh
-pip install git+https://github.com/bruno-gelb/pylibsql-community
-```
-
 ## Usage
 
 A server URL connects to a libSQL server; anything else is a local database, opened by stdlib `sqlite3` with the
@@ -187,6 +181,19 @@ server: `detect_types` and converters, and a `factory`.
 - **`set_trace_callback`** sees statements when the server's answer comes back; a script is traced whole if it
   succeeded and not at all if it failed.
 - **`generate_series`** is built into the server; stdlib `sqlite3` usually lacks it.
+
+### Hosted libSQL databases
+
+The list above is `libsql-server`'s, which the test suite runs against. A hosted libSQL service runs its own build
+and may draw the lines elsewhere; one checked by hand refused, on top of most of the above:
+
+- **`PRAGMA user_version = N`**, with `OperationalError: SQL not allowed statement: …` (reading it works). Migration
+  tools that record the schema version there need a table instead: one row, written in each migration's
+  transaction.
+- **Reading `PRAGMA schema_version`.**
+
+and allowed what `libsql-server` refuses: `CREATE TEMP TABLE` (gone when the stream expires) and `ANALYZE`. Run the
+SQL your application uses against the service once before relying on it.
 
 FTS5 (with the trigram tokenizer), FTS4, R*Tree, JSON (`->`, `->>`, `json_each`, JSONB), generated columns, `STRICT`
 tables, upsert, `RETURNING`, `WITH RECURSIVE`, window functions, savepoints, triggers, views, `ALTER TABLE` and the

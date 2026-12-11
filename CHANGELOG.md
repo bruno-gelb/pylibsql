@@ -5,7 +5,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-The first usable release, planned as 0.1.0.
+## [0.1.0] - 2026-12-11
+
+The first usable release.
 
 ### Added
 
@@ -33,5 +35,6 @@ The first usable release, planned as 0.1.0.
 
 - The package name on PyPI. No code yet.
 
-[Unreleased]: https://github.com/bruno-gelb/pylibsql-community/compare/v0.0.1...HEAD
+[Unreleased]: https://github.com/bruno-gelb/pylibsql-community/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/bruno-gelb/pylibsql-community/compare/v0.0.1...v0.1.0
 [0.0.1]: https://github.com/bruno-gelb/pylibsql-community/releases/tag/v0.0.1
