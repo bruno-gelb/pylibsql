@@ -132,6 +132,52 @@ def _scan(sql: str) -> tuple[Placeholders, list[Span]] | None:
     return [slots.get(index) for index in range(1, count + 1)], spans
 
 
+def one_statement(sql: str) -> str:
+    """`sql` without what follows its first statement, if that is only comments and whitespace; raise sqlite3's
+    ProgrammingError if another statement follows.
+
+    The server ignores anything after the first statement that doesn't parse as one (`select 1; /* */ a`) and
+    refuses an unclosed comment there (`select 1; /*`); SQLite does the reverse, so pylibsql decides here.
+    """
+    i, end = 0, len(sql)
+    while i < end:
+        char = sql[i]
+        if sql.startswith("--", i):
+            newline = sql.find("\n", i)
+            i = end if newline < 0 else newline + 1
+        elif sql.startswith("/*", i):
+            close = sql.find("*/", i + 2)
+            i = end if close < 0 else close + 2
+        elif char in "'\"`":
+            i = _skip_quoted(sql, i, char)
+        elif char == "[":
+            close = sql.find("]", i)
+            i = end if close < 0 else close + 1
+        elif char == ";" and sqlite3.complete_statement(sql[: i + 1]):  # not a `;` inside a trigger body
+            if not _only_comments(sql, i + 1):
+                raise sqlite3.ProgrammingError("You can only execute one statement at a time.")
+            return sql[: i + 1]
+        else:
+            i += 1
+    return sql
+
+
+def _only_comments(sql: str, i: int) -> bool:
+    end = len(sql)
+    while i < end:
+        if sql[i].isspace():
+            i += 1
+        elif sql.startswith("--", i):
+            newline = sql.find("\n", i)
+            i = end if newline < 0 else newline + 1
+        elif sql.startswith("/*", i):  # an unclosed one runs to the end, as in SQLite
+            close = sql.find("*/", i + 2)
+            i = end if close < 0 else close + 2
+        else:
+            return False
+    return True
+
+
 def bind(sql: str, parameters: object) -> tuple[list[hrana.Json], dict[str, hrana.Json]]:
     """The parameters as Hrana args, checked and adapted as sqlite3 does, or sqlite3's exception.
 
@@ -193,7 +239,10 @@ def _adapter() -> Callable[[object], object]:
             return adapter(value)
         conform = getattr(value, "__conform__", None)
         if conform is not None:
-            adapted = conform(protocol)
+            try:
+                adapted = conform(protocol)
+            except TypeError:  # sqlite3 takes it for "can't adapt", and goes on to refuse the value
+                adapted = None
             if adapted is not None:
                 return adapted
         return value

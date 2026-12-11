@@ -1,8 +1,10 @@
 """Finding a statement's parameters the way SQLite numbers them, without a server."""
 
+import sqlite3
+
 import pytest
 
-from pylibsql._params import placeholders
+from pylibsql._params import one_statement, placeholders
 
 
 @pytest.mark.parametrize(
@@ -38,3 +40,27 @@ def test_placeholders(sql: str, expected: list[str | None]) -> None:
 @pytest.mark.parametrize("sql", ["SELECT 1; SELECT 2", "SELECT 1;;", "SELECT 1; ;"])
 def test_a_second_statement_is_unknown(sql: str) -> None:
     assert placeholders(sql) is None
+
+
+@pytest.mark.parametrize(
+    ("sql", "sent"),
+    [
+        ("select 1", "select 1"),
+        ("select ';'", "select ';'"),
+        ("select 1; -- c", "select 1;"),
+        ("select 1; /* unclosed", "select 1;"),
+        ("select 1 -- ; select 2", "select 1 -- ; select 2"),
+        (
+            "create trigger t after insert on a begin delete from b; end",
+            "create trigger t after insert on a begin delete from b; end",
+        ),
+    ],
+)
+def test_one_statement(sql: str, sent: str) -> None:
+    assert one_statement(sql) == sent
+
+
+@pytest.mark.parametrize("sql", ["select 1; select 2", "select 1; /* */ a", "select 1; -", "select 1; /"])
+def test_one_statement_refuses_a_second(sql: str) -> None:
+    with pytest.raises(sqlite3.ProgrammingError, match="^You can only execute one statement at a time.$"):
+        one_statement(sql)
