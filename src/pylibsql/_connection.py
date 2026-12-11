@@ -1,7 +1,7 @@
 """The DB-API connection to a libSQL server: like `sqlite3.Connection`, over one Hrana stream."""
 
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from types import TracebackType
 from typing import Any, Literal, Self
 
@@ -153,19 +153,40 @@ class Connection:
                 self.rollback()
         return False
 
+    def executemany(self, sql: str, parameters: Iterable[Parameters], /) -> Cursor:
+        return self.cursor().executemany(sql, parameters)
+
+    def executescript(self, sql_script: str, /) -> Cursor:
+        return self.cursor().executescript(sql_script)
+
     def _run_statement(self, sql: str, request: hrana.Json) -> hrana.StreamResult:
         """Run one statement, preceded by the BEGIN the transaction mode calls for, in the same round trip."""
+        (result,) = self._run_with(self._begin_for(sql), [request])
+        return result
+
+    def _run_script(self, sql_script: str) -> list[hrana.StreamResult]:
+        """Run a script as sqlite3's executescript() does: in legacy mode an open transaction is committed first;
+        nothing else is added. The script's own statements decide the rest."""
+        prefix: list[hrana.Json] = []
+        if self._autocommit is False and self._pending_begin:
+            prefix = [_execute("BEGIN")]  # the transaction autocommit=False keeps open
+        elif self._autocommit == sqlite3.LEGACY_TRANSACTION_CONTROL and self._stream.in_transaction:
+            prefix = [_execute("COMMIT")]
+        return self._run_with(prefix, [hrana.sequence_request(sql_script), _query("SELECT last_insert_rowid()")])
+
+    def _run_with(self, prefix: list[hrana.Json], requests: list[hrana.Json]) -> list[hrana.StreamResult]:
+        """Run the requests after transaction control (`prefix`) in one round trip; raise if the prefix fails."""
         self._check_open()
-        begin = self._begin_for(sql)
+        if not prefix and not requests:
+            return []
         # a PRAGMA after our BEGIN runs inside a transaction: not a session setting to replay
-        results = self._stream.run([*begin, request], session=not begin)
-        if begin:
-            (began, result) = results
-            if isinstance(began, hrana.Error):
-                raise errors.from_hrana(began)
+        results = self._stream.run([*prefix, *requests], session=not prefix)
+        for result in results[: len(prefix)]:
+            if isinstance(result, hrana.Error):
+                raise errors.from_hrana(result)
+        if prefix:
             self._pending_begin = False
-            return result
-        return results[0]
+        return results[len(prefix) :]
 
     def _begin_for(self, sql: str) -> list[hrana.Json]:
         if self._stream.in_transaction or self._autocommit is True:
@@ -201,3 +222,7 @@ class Connection:
 
 def _execute(sql: str) -> hrana.Json:
     return hrana.execute_request(hrana.stmt(sql, want_rows=False))
+
+
+def _query(sql: str) -> hrana.Json:
+    return hrana.execute_request(hrana.stmt(sql))

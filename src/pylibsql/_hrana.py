@@ -106,6 +106,11 @@ def sequence_request(sql: str) -> Json:
     return {"type": "sequence", "sql": sql}
 
 
+def describe_request(sql: str) -> Json:
+    """Ask how the server parses a statement: its parameters, columns and whether it is read-only."""
+    return {"type": "describe", "sql": sql}
+
+
 def get_autocommit_request() -> Json:
     return {"type": "get_autocommit"}
 

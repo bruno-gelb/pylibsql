@@ -1,12 +1,12 @@
 """The DB-API cursor of a remote connection: runs statements on the connection's stream and hands out their rows."""
 
 import sqlite3
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from pylibsql import _errors as errors
 from pylibsql import _hrana as hrana
-from pylibsql._params import bind
+from pylibsql._params import bind, placeholders
 
 if TYPE_CHECKING:
     from pylibsql._connection import Connection
@@ -78,6 +78,79 @@ class Cursor:
             self._connection._last_insert_rowid = decoded.last_insert_rowid
         self._lastrowid = self._connection._last_insert_rowid
         return self
+
+    def executemany(self, sql: str, seq_of_parameters: Iterable[Parameters], /) -> Cursor:
+        """Run a DML statement once per parameter set, like sqlite3: in one round trip, as a Hrana batch whose
+        every step runs only if the one before succeeded, so it stops at the first failing row. `rowcount` is the
+        total; `lastrowid` is left as it was."""
+        self._check_open()
+        if not isinstance(sql, str):
+            raise TypeError(f"executemany() argument 1 must be str, not {type(sql).__name__}")
+        self._reset()
+        connection = self._connection
+        if not is_dml(sql) and placeholders(sql) is not None:
+            self._refuse_read_only(sql)
+
+        steps: list[hrana.Json] = []
+        failure: BaseException | None = None
+        for parameters in seq_of_parameters:
+            try:
+                args, named_args = bind(sql, parameters)
+            except Exception as e:  # noqa: BLE001 (raised below: sqlite3 has run the rows before this one)
+                failure = e
+                break
+            condition = hrana.ok(len(steps) - 1) if steps else None
+            steps.append(hrana.step(hrana.stmt(sql, args, named_args or None, want_rows=False), condition))
+
+        requests = [hrana.batch_request(steps)] if steps else []
+        results = connection._run_with(connection._begin_for(sql), requests)
+        total = 0
+        if results:
+            (result,) = results
+            if isinstance(result, hrana.Error):
+                raise errors.from_hrana(result)
+            batch = hrana.BatchResult.decode(result["result"])
+            for step_result, step_error in zip(batch.step_results, batch.step_errors, strict=True):
+                if step_error is not None:
+                    raise errors.from_hrana(step_error)
+                if step_result is not None:
+                    total += step_result.affected_row_count
+                    if step_result.last_insert_rowid is not None:
+                        connection._last_insert_rowid = step_result.last_insert_rowid
+        if failure is not None:
+            raise failure
+        if is_dml(sql):
+            self._rowcount = total
+        return self
+
+    def executescript(self, sql_script: str, /) -> Cursor:
+        """Run SQL statements separated by `;`, like sqlite3: in legacy mode an open transaction is committed
+        first, then the script runs as written, in one round trip, stopping at the first error. Its rows are
+        discarded, and the cursor is left as it was: description, rowcount, lastrowid, even rows not fetched yet."""
+        self._check_open()
+        if not isinstance(sql_script, str):
+            raise TypeError(f"executescript() argument must be str, not {type(sql_script).__name__}")
+        if "\0" in sql_script:
+            raise ValueError("embedded null character")
+        sql_script.encode()  # a lone surrogate raises UnicodeEncodeError, as in sqlite3
+        script, last_rowid = self._connection._run_script(sql_script)
+        if not isinstance(last_rowid, hrana.Error):
+            ((rowid,),) = hrana.StmtResult.decode(last_rowid["result"]).rows
+            if isinstance(rowid, int):
+                self._connection._last_insert_rowid = rowid
+        if isinstance(script, hrana.Error):
+            raise errors.from_hrana(script)
+        return self
+
+    def _refuse_read_only(self, sql: str) -> None:
+        """sqlite3 refuses a read-only statement in executemany() (SQLite's flag: a query, BEGIN, empty SQL; DDL and
+        PRAGMA assignments pass). Statements that start with INSERT, UPDATE, DELETE or REPLACE never are, so only
+        the others cost this round trip."""
+        (described,) = self._connection._run_with([], [hrana.describe_request(sql)])
+        if isinstance(described, hrana.Error):
+            raise errors.from_hrana(described)
+        if described["result"]["is_readonly"]:
+            raise sqlite3.ProgrammingError("executemany() can only execute DML statements.")
 
     def fetchone(self) -> Any:
         self._check_open()
