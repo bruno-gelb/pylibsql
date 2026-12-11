@@ -1,0 +1,64 @@
+# The checks of every pull request and every push to main: lint, format, types and tests, the same ones as the
+# pre-commit hooks (.pre-commit-config.yaml) plus pytest, on every Python pylibsql supports.
+#
+# The tests run against a real libSQL server, a service container on localhost:8080. PYLIBSQL_REQUIRE_SERVER makes a
+# missing server fail the tests instead of skipping them (they skip on a laptop without one). No secrets: the server
+# runs without auth. ruff and ty are the ones pinned in pyproject.toml, so CI, the hooks and a run by hand agree.
+# --locked: fail if uv.lock is out of date with pyproject.toml, never rewrite it.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# a new push to a branch stops the run of the one before it
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.14", "3.15"]
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+      PYLIBSQL_TEST_URL: http://127.0.0.1:8080
+      PYLIBSQL_REQUIRE_SERVER: "1"
+    services:
+      libsql:
+        # sqld 0.24.33, pinned by digest; the same image as compose.yaml: bump them together
+        image: ghcr.io/tursodatabase/libsql-server:latest@sha256:6dd3eb276d9d3604e4a48ac4a999a2e267814732d57d7e94c04ba71482333a67
+        ports:
+          - 8080:8080
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      # the uv cache, keyed on uv.lock, so a run downloads only what changed
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: install
+        run: uv sync --locked
+
+      - name: ruff check
+        run: uv run --locked ruff check .
+
+      - name: ruff format (check only)
+        run: uv run --locked ruff format --check --diff .
+
+      - name: ty
+        run: uv run --locked ty check
+
+      # the conftest waits for the server's /health (the image has no curl for a service healthcheck)
+      - name: pytest
+        run: uv run --locked pytest

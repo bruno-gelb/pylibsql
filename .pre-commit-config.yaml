@@ -1,0 +1,38 @@
+# Checks run on every `git commit`, on the staged files only. Set up once per clone:
+#
+#   pre-commit install
+#
+# Run on everything by hand: `pre-commit run --all-files`. Skip once, for a good reason: `git commit --no-verify`.
+#
+# What runs: gitleaks on the staged changes, ruff check and ruff format on the staged Python files, then ty on the
+# whole project. The ruff settings are in pyproject.toml, so ruff run by hand and the hook agree.
+
+repos:
+  # Secrets first: a leak stops the commit before anything else runs. The tests talk to databases with auth tokens, so
+  # a real one slipping in is the likeliest mistake. Uses the system gitleaks (e.g. from apt), not gitleaks' own hook,
+  # which builds itself with Go on the first run. --redact keeps the secret out of the terminal; -v shows where it is.
+  - repo: local
+    hooks:
+      - id: gitleaks
+        name: gitleaks (staged changes)
+        entry: gitleaks protect --staged --redact --no-banner -v
+        language: system
+        pass_filenames: false
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    # the same ruff as the dev dependency in pyproject.toml; bump them together
+    rev: v0.17.5
+    hooks:
+      # lint only: a finding stops the commit, nothing is changed behind your back
+      - id: ruff-check
+      # reformats the staged files and stops the commit if it changed any: look at the diff, git add, commit again
+      - id: ruff-format
+
+  - repo: https://github.com/astral-sh/ty-pre-commit
+    # the same ty as the dev dependency in pyproject.toml; bump them together
+    rev: v1.1.0
+    hooks:
+      # type checks the whole project, not only the staged files, with the dependencies from pyproject.toml.
+      # --locked: fail rather than rewrite uv.lock behind your back
+      - id: ty
+        args: [--locked]
