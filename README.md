@@ -250,7 +250,8 @@ pre-commit install     # gitleaks, ruff and ty on every commit
 The tests that need the server skip when none is running. Point them at another one with `PYLIBSQL_TEST_URL`.
 CI runs everything on Python 3.14 and 3.15 against the same server image.
 
-Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+How to contribute (issues, branches, commits, checks, releases) is in [CONTRIBUTING.md](CONTRIBUTING.md); changes
+are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
