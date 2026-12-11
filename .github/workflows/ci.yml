@@ -34,7 +34,7 @@ jobs:
       PYLIBSQL_REQUIRE_SERVER: "1"
     services:
       libsql:
-        # sqld 0.24.33, pinned by digest; the same image as compose.yaml: bump them together
+        # sqld 0.24.33, pinned by digest; the same image as `badges` below and compose.yaml: bump them together
         image: ghcr.io/tursodatabase/libsql-server:latest@sha256:6dd3eb276d9d3604e4a48ac4a999a2e267814732d57d7e94c04ba71482333a67
         ports:
           - 8080:8080
@@ -62,3 +62,85 @@ jobs:
       # the conftest waits for the server's /health (the image has no curl for a service healthcheck)
       - name: pytest
         run: uv run --locked pytest
+
+  # The "tests" and "coverage" badges in the README. After every push to main that passes the checks, runs pytest once
+  # more against the same libSQL server, counts the tests that passed and measures how much of src/pylibsql they
+  # cover, and writes both as shields.io endpoint files to the `badges` branch. That branch holds only those two files
+  # and is force-pushed each time. Pull requests never get here.
+  badges:
+    needs: checks
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # the only job that writes to the repository, and only to `badges`
+    permissions:
+      contents: write
+    env:
+      UV_PYTHON: "3.14"
+      PYLIBSQL_TEST_URL: http://127.0.0.1:8080
+      PYLIBSQL_REQUIRE_SERVER: "1"
+    services:
+      libsql:
+        # the same image as in `checks` above and compose.yaml: bump them together
+        image: ghcr.io/tursodatabase/libsql-server:latest@sha256:6dd3eb276d9d3604e4a48ac4a999a2e267814732d57d7e94c04ba71482333a67
+        ports:
+          - 8080:8080
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: install
+        run: uv sync --locked
+
+      - name: pytest with coverage
+        run: uv run --locked pytest --cov=pylibsql --cov-report=json:coverage.json --junitxml=junit.xml
+
+      - name: write the badges
+        run: |
+          mkdir badges
+          uv run --locked python - <<'PY'
+          import json
+          import xml.etree.ElementTree as ET
+
+          # junit.xml and coverage.json are pytest's own output from the step above
+          totals = {
+              key: sum(int(suite.get(key, 0)) for suite in ET.parse("junit.xml").getroot().iter("testsuite"))
+              for key in ("tests", "failures", "errors", "skipped")
+          }
+          passed = totals["tests"] - totals["failures"] - totals["errors"] - totals["skipped"]
+
+          percent = json.load(open("coverage.json"))["totals"]["percent_covered"]
+          if percent >= 90:
+              color = "brightgreen"
+          elif percent >= 75:
+              color = "green"
+          elif percent >= 60:
+              color = "yellow"
+          else:
+              color = "red"
+
+          print(f"tests: {passed} passed ({totals}), coverage: {percent:.1f}%")
+          badges = {
+              "tests": {"label": "tests", "message": f"{passed} passed", "color": "brightgreen"},
+              "coverage": {"label": "coverage", "message": f"{percent:.1f}%", "color": color},
+          }
+          for name, badge in badges.items():
+              with open(f"badges/{name}.json", "w") as f:
+                  json.dump({"schemaVersion": 1, **badge}, f)
+          PY
+
+      - name: push to the badges branch
+        working-directory: badges
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init -q -b badges
+          git add tests.json coverage.json
+          git -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -q -m "Badges for ${GITHUB_SHA::7}"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:badges
