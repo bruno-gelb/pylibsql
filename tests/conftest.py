@@ -8,11 +8,16 @@ Every remote test gets an empty database: the fixture drops every table, view an
 """
 
 import os
+import sqlite3
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from pathlib import Path
 
 import httpx
 import pytest
+
+import pylibsql
+from pylibsql import AnyConnection
 
 SERVER_URL = os.environ.get("PYLIBSQL_TEST_URL", "http://127.0.0.1:8080").rstrip("/")
 REQUIRE_SERVER = bool(os.environ.get("PYLIBSQL_REQUIRE_SERVER"))
@@ -84,3 +89,44 @@ def server_url(server_client: httpx.Client) -> str:
     """The URL of an empty libsql-server database."""
     empty_database(server_client)
     return SERVER_URL
+
+
+# --- the backends every conformance test runs on ---------------------------------------------------------------------
+
+BACKENDS = ["sqlite3", "local", "remote"]
+"""stdlib sqlite3 on a file (the reference), pylibsql on a file (which must hand back stdlib sqlite3), and pylibsql
+on libsql-server (which must behave like the reference)."""
+
+
+@pytest.fixture(params=BACKENDS)
+def backend(request: pytest.FixtureRequest) -> str:
+    return request.param
+
+
+@pytest.fixture
+def connect(backend: str, request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Callable[..., AnyConnection]]:
+    """Opens connections to one fresh, empty database of the backend under test; closes them after the test."""
+    opened: list[AnyConnection] = []
+    database: str | Path
+    if backend == "remote":
+        database = request.getfixturevalue("server_url")
+    else:
+        database = tmp_path / "test.db"
+
+    def open_connection(**kwargs: object) -> AnyConnection:
+        if backend == "sqlite3":
+            connection: AnyConnection = sqlite3.connect(database, **kwargs)  # ty: ignore[no-matching-overload]
+        else:
+            connection = pylibsql.connect(database, **kwargs)  # ty: ignore[invalid-argument-type]
+        opened.append(connection)
+        return connection
+
+    yield open_connection
+    for connection in opened:
+        connection.close()
+
+
+@pytest.fixture
+def db(connect: Callable[..., AnyConnection]) -> AnyConnection:
+    """A connection in autocommit mode, the way code that runs its own `BEGIN IMMEDIATE` opens one."""
+    return connect(autocommit=True)
