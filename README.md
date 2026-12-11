@@ -3,63 +3,183 @@
 A pure-Python, `sqlite3`-compatible DB-API 2.0 driver for [libSQL](https://github.com/tursodatabase/libsql) servers
 over the Hrana protocol (HTTP), with a SQLAlchemy dialect to follow.
 
+Swap the import and keep the code: `pylibsql.connect()` takes a libSQL server URL or a local file, the connection
+behaves like `sqlite3`'s, and the exceptions are `sqlite3`'s own classes, so `except sqlite3.IntegrityError` keeps
+working. Calls never hold up other threads, and every request has a timeout.
+
 Not to be confused with [libsql/pylibsql](https://github.com/libsql/pylibsql), a 2023 C binding for local libSQL files
 that was never released on PyPI: this package is a separate, pure-Python driver for libSQL servers.
 
-On PyPI as `pylibsql-community`, imported as `pylibsql`:
+## Install
+
+On PyPI as `pylibsql-community`, imported as `pylibsql`. Python 3.14 or newer; the only dependency is
+[httpx](https://www.python-httpx.org/).
 
 ```sh
 pip install pylibsql-community
 ```
 
-```python
-import pylibsql
+0.1.0 is not on PyPI yet (0.0.1 there only claims the name); until it is, install from GitHub:
+
+```sh
+pip install git+https://github.com/bruno-gelb/pylibsql-community
 ```
 
-Work in progress, not usable yet: 0.0.1 only claims the name. See the
-[0.1.0 milestone](https://github.com/bruno-gelb/pylibsql-community/milestone/1).
+## Usage
+
+A server URL connects to a libSQL server; anything else is a local database, opened by stdlib `sqlite3` with the
+same arguments:
+
+```python
+import sqlite3
+
+import pylibsql
+
+server = pylibsql.connect("http://127.0.0.1:8080", autocommit=True)
+local = pylibsql.connect("app.db", autocommit=True)  # a sqlite3.Connection
+
+for db in (server, local):
+    db.execute("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT UNIQUE)")
+    db.execute("INSERT INTO users (name) VALUES (?)", ("ada",))
+    try:
+        db.execute("INSERT INTO users (name) VALUES (:name)", {"name": "ada"})
+    except sqlite3.IntegrityError as error:
+        print(error)  # UNIQUE constraint failed: users.name
+    db.row_factory = sqlite3.Row
+    row = db.execute("SELECT id, name FROM users").fetchone()
+    print(row["name"], dict(row))
+    db.close()
+```
+
+To try it, start a libSQL server with Docker:
+
+```sh
+docker run --rm -p 127.0.0.1:8080:8080 ghcr.io/tursodatabase/libsql-server:latest
+```
+
+`pylibsql.AnyConnection` (`sqlite3.Connection | pylibsql.Connection`) types code that takes either.
+
+### Server URLs
+
+- `libsql://host`, `https://host`, `wss://host`: over HTTPS. `libsql://host?tls=0` for a server without TLS.
+- `http://host:port`, `ws://host:port`: over plain HTTP, for a local server.
+- The token goes in `auth_token=` (or `?authToken=` in the URL); it is sent as `Authorization: Bearer …`.
+- `?mode=ro` opens it read-only (see below).
+
+```python
+import os
+
+db = pylibsql.connect("libsql://db.example.com", auth_token=os.environ["DB_TOKEN"])
+```
+
+Credentials in the URL (`user:password@`) and other query parameters are refused rather than ignored.
+
+### Transactions
+
+The three modes of `sqlite3` (Python 3.12+) work the same:
+
+- `autocommit=True`: SQL runs as written; `BEGIN`, `COMMIT` and `ROLLBACK` are yours to send.
+- `autocommit=False`: a transaction is always open; `commit()` and `rollback()` end it and begin the next.
+- The default, `LEGACY_TRANSACTION_CONTROL`: `BEGIN` is sent before INSERT, UPDATE, DELETE and REPLACE, and
+  `commit()` ends the transaction; `isolation_level` picks `DEFERRED`, `IMMEDIATE` or `EXCLUSIVE`, `None` turns it
+  off.
+
+`with connection:` commits or rolls back as in `sqlite3`. A transaction stays open across calls: a `BEGIN IMMEDIATE`
+in one `execute()` holds the write lock for the next ones. On a server, it holds it for at most 5 seconds (see
+[below](#what-behaves-differently)).
+
+## Threads
+
+`threadsafety` is 2: threads can share the module and connections, not cursors.
+
+- **Waiting on the server never blocks other threads.** The I/O runs in httpx, which releases the GIL; a test checks
+  that a thread keeps running while another waits on a locked database, and that two writers in one process both
+  commit.
+- **`check_same_thread`** works as in `sqlite3`: by default, using a connection from another thread raises
+  `ProgrammingError`. With `check_same_thread=False`, a connection sends one request at a time, so threads sharing it
+  never mix up its requests; transactions from several threads on one connection still mix, as in `sqlite3`.
+- **Connections share one pool of HTTP connections** per process, with keep-alive. Pass `http_client=` an
+  `httpx.Client` of your own to use another.
+
+## Timeouts and errors
+
+Every request to a server has a timeout: 5 seconds to connect, 30 to send and to receive the answer, 5 to get a
+pooled HTTP connection. Change them with `http_timeout=`, a number of seconds for all of them or an `httpx.Timeout`.
+`timeout=`, `sqlite3`'s busy wait, is accepted and ignored on a server, which waits for locks itself.
+
+The exceptions are `sqlite3`'s classes, with `sqlite3`'s messages, `sqlite_errorcode` and `sqlite_errorname`. The
+server's own error code is in `hrana_code`, the HTTP status in `http_status`. Three subclasses of
+`sqlite3.OperationalError` tell server problems apart:
+
+- `pylibsql.ConnectionLostError`: the server could not be reached, or the connection broke or timed out before the
+  answer came. A request that may have reached the server is never sent again, since it may have run: check, and
+  retry yourself if it is safe. The connection stays usable.
+- `pylibsql.StreamExpiredError`: the server dropped the connection's stream while a transaction was open (after 10
+  idle seconds, or after the transaction held the write lock too long). The transaction is gone; run it again.
+- `pylibsql.TransactionTimeoutError`: the server rolled back a transaction that held the write lock too long.
+
+### Read-only connections
+
+`?mode=ro` refuses writes as `sqlite3` does on a read-only file: `OperationalError("attempt to write a readonly
+database")`. pylibsql asks the server whether a statement writes before it first runs it (one extra round trip per
+statement text, then remembered), since the server has no read-only mode of its own; `executescript()` is refused on
+such a connection. For a guarantee the server enforces, use a read-only token.
 
 ## Differences from sqlite3
 
 A local path or a `file:` URI opens stdlib `sqlite3` itself, so everything below is about server URLs only. The test
-suite runs the same tests on stdlib `sqlite3`, on pylibsql with a file and on pylibsql with `libsql-server`; these are
-the differences it found, each pinned down by a test.
+suite runs the same tests, CPython's own sqlite3 tests among them, on stdlib `sqlite3`, on pylibsql with a file and on
+pylibsql with `libsql-server`; these are the differences it found, each pinned down by a test. Not supported yet on a
+server: `detect_types` and converters, and a `factory`.
 
 ### What the server refuses
 
-- **Files, journal and locking are the server's.** `PRAGMA journal_mode = …`, `busy_timeout = …`, `synchronous = …`,
-  `cache_size = …`, `temp_store = …`, `wal_checkpoint`, `optimize`, `incremental_vacuum`, `VACUUM`, `VACUUM INTO`,
-  `ANALYZE` and `ATTACH` fail with `OperationalError: unsupported statement: …`. Reading them works: `journal_mode` is
-  `wal`, `synchronous` is 1 (NORMAL), and `busy_timeout` is 100, since the server waits for locks itself.
+- **Files, journal and locking are the server's.** `PRAGMA journal_mode = …`, `busy_timeout = …`,
+  `synchronous = …`, `cache_size = …`, `temp_store = …`, `wal_checkpoint`, `optimize`, `incremental_vacuum`,
+  `VACUUM`, `VACUUM INTO`, `ANALYZE` and `ATTACH` fail with `OperationalError: unsupported statement: …`. Reading
+  them works: `journal_mode` is `wal`, `synchronous` is 1 (NORMAL), and `busy_timeout` is 100, since the server
+  waits for locks itself.
 - **Only three connection settings can be changed:** `PRAGMA foreign_keys`, `defer_foreign_keys` and `user_version`.
   Others, such as `query_only`, `recursive_triggers` and `case_sensitive_like`, are refused.
-- **No temporary tables, views or triggers:** `CREATE TEMP …` is refused.
+- **No temporary tables, views or triggers:** `CREATE TEMP …` is refused. Use a CTE (`WITH …`), or a regular table
+  with a name of its own that you drop when done.
 - **Python can't run inside the server.** `create_function`, `create_aggregate`, `create_window_function`,
   `create_collation`, `set_authorizer`, `set_progress_handler`, `interrupt`, `backup`, `serialize`, `deserialize`,
   `iterdump`, `blobopen`, `load_extension`, `enable_load_extension`, `getlimit` and `setlimit` raise
-  `NotSupportedError`, saying why.
+  `NotSupportedError`, saying why. Instead:
+  - a Python function: use SQL's built-in ones, compute the value in Python before writing it (a normalized column
+    to search on), or filter the rows in Python after reading them
+  - `set_progress_handler` or `interrupt` to stop slow queries: `http_timeout` bounds how long a call waits (see
+    [Timeouts and errors](#timeouts-and-errors)); the statement may still finish on the server
+  - `backup`, `iterdump` or `serialize`: libsql-server serves an SQL dump of the database at `GET /dump`
+  - `blobopen`: read and write whole values
 - **`setconfig()` and `getconfig()`** take only `SQLITE_DBCONFIG_ENABLE_FKEY`.
-- **Infinite floats** can't be sent or read: Hrana's JSON has no way to carry them, so they raise `DataError`.
+- **Infinite floats** can't be sent or read: Hrana's JSON has no way to carry them, so they raise `DataError`. Store
+  them as NULL or as text, or clamp them to `sys.float_info.max`.
 
 ### What behaves differently
 
-- **Foreign keys are on by default**; SQLite has them off. Turn them off with `PRAGMA foreign_keys = OFF`.
+- **Foreign keys are on by default**; SQLite has them off. Turn them off with `PRAGMA foreign_keys = OFF` or
+  `connection.setconfig(sqlite3.SQLITE_DBCONFIG_ENABLE_FKEY, False)`.
 - **Errors carry primary codes only:** `sqlite_errorname` is `SQLITE_CONSTRAINT` where sqlite3 says
-  `SQLITE_CONSTRAINT_UNIQUE`. Exception classes and messages match sqlite3.
+  `SQLITE_CONSTRAINT_UNIQUE`. Exception classes and messages match sqlite3, so tell constraints apart by the message
+  (`UNIQUE constraint failed: t.x`).
 - **A script with a syntax error runs nothing.** The server parses the whole `executescript()` script first, while
   sqlite3 runs the statements before the error. In a script, the syntax error may name the token after the `;`.
 - **A lone word in a script is skipped:** after a script's first statement, the server skips a statement that is a
   single word or number (`asdf;`) and runs the rest; sqlite3 raises a syntax error.
 - **TCL-style parameter names** (`$a::b`, `$a(b)`) are refused.
 - **Text that isn't valid UTF-8** (made with `CAST(? AS TEXT)` or `||` from bytes) can't be returned: the request
-  fails with `OperationalError`. sqlite3 hands such text to `text_factory`.
+  fails with `OperationalError`. sqlite3 hands such text to `text_factory`. Keep bytes as BLOBs.
 - **`timeout=` has no effect:** a second writer waits on the server for the lock instead of failing with
   "database is locked" after `timeout` seconds; the 5-second limit below bounds the wait.
 - **Transactions hold the write lock for at most 5 seconds.** After that the server gives the lock to the next writer,
-  and the transaction's next statement fails with `OperationalError` (stream expired). Keep transactions short, and
-  don't wait on the network inside one.
+  and the transaction's next statement fails with `StreamExpiredError` or `TransactionTimeoutError` (both
+  `OperationalError`). Keep transactions short, and don't wait on the network inside one: read and compute first,
+  then write in one quick transaction.
 - **The connection's stream expires after 10 idle seconds.** pylibsql opens a new one and sets `foreign_keys` back
-  as it was, unless a transaction was open, which then fails as above. A `foreign_keys` change made inside
+  as it was, unless a transaction was open, which then fails with `StreamExpiredError`: nothing was committed, so run
+  the transaction again. A `foreign_keys` change made inside
   `executescript()` is not remembered. `total_changes` counts per stream, so it starts again from 0.
 - **`mode=ro`** (in the URL) is checked by pylibsql, not enforced by the server: before a statement first runs, the
   server's `describe` says whether it writes, and writes fail as in sqlite3. `executescript()` is refused on such a
@@ -84,6 +204,8 @@ pre-commit install     # gitleaks, ruff and ty on every commit
 
 The tests that need the server skip when none is running. Point them at another one with `PYLIBSQL_TEST_URL`.
 CI runs everything on Python 3.14 and 3.15 against the same server image.
+
+Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
