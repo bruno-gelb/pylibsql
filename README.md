@@ -1,10 +1,15 @@
 # pylibsql
 
-Unofficial; not affiliated with or endorsed by Turso.
+Community project; not affiliated with or endorsed by the libSQL maintainers.
 
-A pure-Python, `sqlite3`-compatible DB-API 2.0 driver for [libSQL](https://github.com/tursodatabase/libsql) and
-[Turso](https://turso.tech) over the Hrana protocol (HTTP), with a SQLAlchemy dialect to follow. Work in progress:
-see the [0.1.0 milestone](https://github.com/bruno-gelb/pylibsql/milestone/1).
+Not to be confused with [libsql/pylibsql](https://github.com/libsql/pylibsql), a 2023 C binding for local libSQL files
+that was never released on PyPI: this package is a separate, pure-Python driver for libSQL servers.
+
+A pure-Python, `sqlite3`-compatible DB-API 2.0 driver for [libSQL](https://github.com/tursodatabase/libsql) servers
+over the Hrana protocol (HTTP), with a SQLAlchemy dialect to follow.
+
+Work in progress, not usable yet: 0.0.1 only claims the name. See the
+[0.1.0 milestone](https://github.com/bruno-gelb/pylibsql/milestone/1).
 
 ## Development
 

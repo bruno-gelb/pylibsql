@@ -1,7 +1,7 @@
 [project]
 name = "pylibsql"
-version = "0.1.0.dev0"
-description = "Unofficial sqlite3-compatible DB-API 2.0 driver for libSQL and Turso over HTTP (Hrana), pure Python"
+version = "0.0.1"
+description = "Community sqlite3-compatible DB-API 2.0 driver for libSQL servers over HTTP (Hrana), pure Python"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

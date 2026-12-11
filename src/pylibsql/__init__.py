@@ -1,4 +1,4 @@
-"""Unofficial sqlite3-compatible DB-API 2.0 driver for libSQL and Turso over HTTP (Hrana)."""
+"""Community sqlite3-compatible DB-API 2.0 driver for libSQL servers over HTTP (Hrana)."""
 
 from importlib.metadata import version
 
