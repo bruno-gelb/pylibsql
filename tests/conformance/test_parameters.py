@@ -53,7 +53,7 @@ def test_named_unicode(db: AnyConnection) -> None:
 
 def test_named_tcl_style(db: AnyConnection, backend: str) -> None:
     if backend == "remote":  # libsql-server's own SQL parser refuses names SQLite takes
-        with pytest.raises(sqlite3.OperationalError, match="bad variable name"):
+        with pytest.raises(sqlite3.OperationalError, match="unrecognized token"):
             db.execute("SELECT $a::b", {"a::b": 2})
     else:
         assert one(db, "SELECT $a::b", {"a::b": 2}) == (2,)

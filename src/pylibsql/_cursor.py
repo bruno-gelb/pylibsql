@@ -67,7 +67,7 @@ class Cursor:
             if result.code == "SQL_NO_STATEMENT":  # empty, or only comments: a no-op, as in sqlite3
                 self._lastrowid = self._connection._last_insert_rowid
                 return self
-            raise errors.from_hrana(result)
+            raise errors.from_hrana(result, sql=sql)
 
         decoded = hrana.StmtResult.decode(result["result"])
         if decoded.columns:
@@ -109,11 +109,11 @@ class Cursor:
         if results:
             (result,) = results
             if isinstance(result, hrana.Error):
-                raise errors.from_hrana(result)
+                raise errors.from_hrana(result, sql=sql)
             batch = hrana.BatchResult.decode(result["result"])
             for step_result, step_error in zip(batch.step_results, batch.step_errors, strict=True):
                 if step_error is not None:
-                    raise errors.from_hrana(step_error)
+                    raise errors.from_hrana(step_error, sql=sql)
                 if step_result is not None:
                     total += step_result.affected_row_count
                     if step_result.last_insert_rowid is not None:
@@ -140,7 +140,7 @@ class Cursor:
             if isinstance(rowid, int):
                 self._connection._last_insert_rowid = rowid
         if isinstance(script, hrana.Error):
-            raise errors.from_hrana(script)
+            raise errors.from_hrana(script, sql=sql_script)
         return self
 
     def _refuse_read_only(self, sql: str) -> None:
@@ -149,7 +149,7 @@ class Cursor:
         the others cost this round trip."""
         (described,) = self._connection._run_with([], [hrana.describe_request(sql)])
         if isinstance(described, hrana.Error):
-            raise errors.from_hrana(described)
+            raise errors.from_hrana(described, sql=sql)
         if described["result"]["is_readonly"]:
             raise sqlite3.ProgrammingError("executemany() can only execute DML statements.")
 
