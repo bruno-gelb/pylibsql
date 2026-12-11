@@ -1,7 +1,5 @@
 # pylibsql
 
-Community project; not affiliated with or endorsed by the libSQL maintainers.
-
 Not to be confused with [libsql/pylibsql](https://github.com/libsql/pylibsql), a 2023 C binding for local libSQL files
 that was never released on PyPI: this package is a separate, pure-Python driver for libSQL servers.
 
