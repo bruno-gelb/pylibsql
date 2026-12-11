@@ -63,6 +63,11 @@ jobs:
       - name: pytest
         run: uv run --locked pytest
 
+      # SQLAlchemy's dialect compliance suite: its own pytest plugin takes over the session, so it runs on its own
+      - name: sqlalchemy compliance suite
+        working-directory: compliance
+        run: uv run --locked pytest --dburi sqlite+libsql://127.0.0.1:8080
+
   # The "tests" and "coverage" badges in the README. After every push to main that passes the checks, runs pytest once
   # more against the same libSQL server, counts the tests that passed and measures how much of src/pylibsql they
   # cover, and writes both as shields.io endpoint files to the `badges` branch. That branch holds only those two files

@@ -144,11 +144,14 @@ engine = create_engine("sqlite+libsql:///app.db")  # a local file, through stdli
   read-only, and `sqlite3`'s arguments (`check_same_thread`, `isolation_level`, ...) go to `connect()` as with
   `sqlite://`. The token can also go in `connect_args={"auth_token": ...}`.
 - The dialect is SQLAlchemy's own `pysqlite` one, with these differences on a server: connections are pooled in a
-  `QueuePool` and may move between threads; the SQLite version (`server_version_info`, `RETURNING`) is the server's;
+  `QueuePool` and may move between threads; foreign keys are off, as in SQLite (the server turns them on), so
+  Alembic's batch mode can recreate a table others refer to, and a `connect` listener turns them on as with SQLite; the SQLite version (`server_version_info`, `RETURNING`) is the server's;
   `regexp` and `floor()` come from the server instead of Python functions; the isolation levels are `SERIALIZABLE`
   and `AUTOCOMMIT`, since the server refuses `PRAGMA read_uncommitted`.
-- The ORM, `sqlite.insert(...).on_conflict_do_update()`, `RETURNING` and `connect` event listeners (for `PRAGMA
-  foreign_keys = ON`) work; the tests run them against `libsql-server`.
+- The ORM, `sqlite.insert(...).on_conflict_do_update()`, `RETURNING`, `connect` event listeners (for `PRAGMA
+  foreign_keys = ON`), reflection and Alembic migrations in batch mode work; the tests run them against
+  `libsql-server`, along with SQLAlchemy's dialect compliance suite (all but schemas and temporary tables, which
+  the server refuses).
 - [sqlalchemy-libsql](https://pypi.org/project/sqlalchemy-libsql/) registers the same `sqlite+libsql` name and takes
   the same URLs. With both installed, either one may win: uninstall the other, or pick this one with
   `sqlalchemy.dialects.registry.register("sqlite.libsql", "pylibsql.sqlalchemy", "SQLiteDialect_libsql")`.
@@ -188,7 +191,7 @@ server: `detect_types` and converters, and a `factory`.
 ### What behaves differently
 
 - **Foreign keys are on by default**; SQLite has them off. Turn them off with `PRAGMA foreign_keys = OFF` or
-  `connection.setconfig(sqlite3.SQLITE_DBCONFIG_ENABLE_FKEY, False)`.
+  `connection.setconfig(sqlite3.SQLITE_DBCONFIG_ENABLE_FKEY, False)`. The SQLAlchemy dialect turns them off itself.
 - **Errors carry primary codes only:** `sqlite_errorname` is `SQLITE_CONSTRAINT` where sqlite3 says
   `SQLITE_CONSTRAINT_UNIQUE`. Exception classes and messages match sqlite3, so tell constraints apart by the message
   (`UNIQUE constraint failed: t.x`).
@@ -240,6 +243,7 @@ schema PRAGMAs (`table_info`, `table_xinfo`, `index_list`, `foreign_key_list`, `
 uv sync
 docker compose up -d   # a libsql-server on 127.0.0.1:8080 for the tests
 uv run pytest
+(cd compliance && uv run pytest)   # SQLAlchemy's dialect compliance suite, a pytest run of its own
 pre-commit install     # gitleaks, ruff and ty on every commit
 ```
 
