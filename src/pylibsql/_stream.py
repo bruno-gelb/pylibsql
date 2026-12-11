@@ -97,8 +97,11 @@ class Stream:
         with self._lock:
             self._session[name] = statement
 
-    def run(self, requests: Sequence[hrana.Json]) -> list[hrana.StreamResult]:
+    def run(self, requests: Sequence[hrana.Json], *, session: bool = True) -> list[hrana.StreamResult]:
         """Run `requests` on the stream, in order, and return their results (an `hrana.Error` for each that failed).
+
+        `session=False`: the requests run inside a transaction the same pipeline opens, so a PRAGMA among them is
+        not a session setting to replay.
 
         Raises for what fails the whole call: the server can't be reached or the connection broke
         (ConnectionLostError), the stream expired inside a transaction (StreamExpiredError), or an HTTP error. The
@@ -112,7 +115,7 @@ class Stream:
             while True:
                 expired_outside_transaction = self._baton is not None and not self._in_transaction
                 try:
-                    return self._run(requests)
+                    return self._run(requests, session=session)
                 except errors.StreamExpiredError:
                     self._drop()
                     if not expired_outside_transaction:
@@ -136,7 +139,7 @@ class Stream:
                 except sqlite3.Error:
                     pass
 
-    def _run(self, requests: Sequence[hrana.Json]) -> list[hrana.StreamResult]:
+    def _run(self, requests: Sequence[hrana.Json], *, session: bool = True) -> list[hrana.StreamResult]:
         replay = []
         if self._baton is None:  # a new stream: restore the session first
             replay = [hrana.execute_request(hrana.stmt(sql, want_rows=False)) for sql in self._session.values()]
@@ -168,7 +171,7 @@ class Stream:
             self._in_transaction = False  # the server closed the stream
 
         results = response.results[len(replay) : -1]
-        if not was_in_transaction:
+        if session and not was_in_transaction:
             self._remember_session_pragmas(requests, results)
         return results
 

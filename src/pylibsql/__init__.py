@@ -50,7 +50,7 @@ def connect(
     *,
     timeout: float = 5.0,
     detect_types: int = 0,
-    isolation_level: Literal["DEFERRED", "IMMEDIATE", "EXCLUSIVE"] | None = "DEFERRED",
+    isolation_level: Literal["", "DEFERRED", "IMMEDIATE", "EXCLUSIVE"] | None = "",
     check_same_thread: bool = True,
     factory: type[sqlite3.Connection] | None = None,
     cached_statements: int = 128,
