@@ -31,6 +31,7 @@ import httpx
 from pylibsql._connection import Connection
 from pylibsql._cursor import Cursor
 from pylibsql._errors import ConnectionLostError, StreamExpiredError, TransactionTimeoutError
+from pylibsql._row import Row
 from pylibsql._stream import Stream
 from pylibsql._transport import HttpTransport
 from pylibsql._url import is_remote, parse_remote
@@ -110,6 +111,7 @@ __all__ = [
     "NotSupportedError",
     "OperationalError",
     "ProgrammingError",
+    "Row",
     "StreamExpiredError",
     "TransactionTimeoutError",
     "Warning",
