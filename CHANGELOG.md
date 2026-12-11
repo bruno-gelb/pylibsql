@@ -5,6 +5,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-11
+
+The SQLAlchemy dialect: SQLAlchemy, SQLModel and Alembic apps move to a libSQL server by changing the URL.
+
 ### Added
 
 - A SQLAlchemy dialect, `sqlite+libsql://` (the `sqlalchemy` extra): `secure` and `authToken` from the URL, a
@@ -44,6 +48,7 @@ The first usable release.
 
 - The package name on PyPI. No code yet.
 
-[Unreleased]: https://github.com/bruno-gelb/pylibsql-community/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/bruno-gelb/pylibsql-community/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/bruno-gelb/pylibsql-community/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/bruno-gelb/pylibsql-community/compare/v0.0.1...v0.1.0
 [0.0.1]: https://github.com/bruno-gelb/pylibsql-community/releases/tag/v0.0.1
