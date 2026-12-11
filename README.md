@@ -8,7 +8,7 @@
 [![coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fbruno-gelb%2Fpylibsql-community%2Fbadges%2Fcoverage.json)](https://github.com/bruno-gelb/pylibsql-community/actions/workflows/ci.yml?query=branch%3Amain)
 
 A pure-Python, `sqlite3`-compatible DB-API 2.0 driver for [libSQL](https://github.com/tursodatabase/libsql) servers
-over the Hrana protocol (HTTP), with a SQLAlchemy dialect to follow.
+over the Hrana protocol (HTTP), with a SQLAlchemy dialect.
 
 Swap the import and keep the code: `pylibsql.connect()` takes a libSQL server URL or a local file, the connection
 behaves like `sqlite3`'s, and the exceptions are `sqlite3`'s own classes, so `except sqlite3.IntegrityError` keeps
@@ -24,6 +24,7 @@ On PyPI as `pylibsql-community`, imported as `pylibsql`. Python 3.14 or newer; t
 
 ```sh
 pip install pylibsql-community
+pip install 'pylibsql-community[sqlalchemy]'   # with the SQLAlchemy dialect
 ```
 
 ## Usage
@@ -125,6 +126,32 @@ server's own error code is in `hrana_code`, the HTTP status in `http_status`. Th
 database")`. pylibsql asks the server whether a statement writes before it first runs it (one extra round trip per
 statement text, then remembered), since the server has no read-only mode of its own; `executescript()` is refused on
 such a connection. For a guarantee the server enforces, use a read-only token.
+
+## SQLAlchemy
+
+With the `sqlalchemy` extra, `sqlite+libsql://` URLs work in `create_engine()`, so a SQLAlchemy or SQLModel app moves
+to a libSQL server by changing its URL:
+
+```python
+from sqlalchemy import create_engine
+
+engine = create_engine("sqlite+libsql://127.0.0.1:8080")  # http://
+engine = create_engine(f"sqlite+libsql://db.example.com?secure=true&authToken={token}")  # https://
+engine = create_engine("sqlite+libsql:///app.db")  # a local file, through stdlib sqlite3
+```
+
+- `secure=true` connects over HTTPS; without it, over plain HTTP. `authToken` is the token, `mode=ro` opens it
+  read-only, and `sqlite3`'s arguments (`check_same_thread`, `isolation_level`, ...) go to `connect()` as with
+  `sqlite://`. The token can also go in `connect_args={"auth_token": ...}`.
+- The dialect is SQLAlchemy's own `pysqlite` one, with these differences on a server: connections are pooled in a
+  `QueuePool` and may move between threads; the SQLite version (`server_version_info`, `RETURNING`) is the server's;
+  `regexp` and `floor()` come from the server instead of Python functions; the isolation levels are `SERIALIZABLE`
+  and `AUTOCOMMIT`, since the server refuses `PRAGMA read_uncommitted`.
+- The ORM, `sqlite.insert(...).on_conflict_do_update()`, `RETURNING` and `connect` event listeners (for `PRAGMA
+  foreign_keys = ON`) work; the tests run them against `libsql-server`.
+- [sqlalchemy-libsql](https://pypi.org/project/sqlalchemy-libsql/) registers the same `sqlite+libsql` name and takes
+  the same URLs. With both installed, either one may win: uninstall the other, or pick this one with
+  `sqlalchemy.dialects.registry.register("sqlite.libsql", "pylibsql.sqlalchemy", "SQLiteDialect_libsql")`.
 
 ## Differences from sqlite3
 
