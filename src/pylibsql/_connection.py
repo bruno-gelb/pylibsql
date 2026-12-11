@@ -1,19 +1,35 @@
 """The DB-API connection to a libSQL server: like `sqlite3.Connection`, over one Hrana stream."""
 
+import operator
 import sqlite3
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from types import TracebackType
 from typing import Any, Literal, Self
 
 from pylibsql import _errors as errors
 from pylibsql import _hrana as hrana
 from pylibsql._cursor import Cursor, Parameters, is_dml
+from pylibsql._params import expand
 from pylibsql._stream import Stream
 
 type Autocommit = bool | int  # True, False or sqlite3.LEGACY_TRANSACTION_CONTROL
 
 _ISOLATION_LEVELS = ("", "DEFERRED", "IMMEDIATE", "EXCLUSIVE")
+_WRITES_CACHE_SIZE = 256
+_DBCONFIG_OPS = {getattr(sqlite3, name): name for name in dir(sqlite3) if name.startswith("SQLITE_DBCONFIG_")}
+
+
+def _unsupported(name: str, reason: str) -> Callable[..., Any]:
+    """A sqlite3.Connection method a server can't provide: it raises NotSupportedError, saying why."""
+
+    def method(self: Connection, *args: object, **kwargs: object) -> Any:
+        self._check_open()
+        raise sqlite3.NotSupportedError(f"{name}() is not available on a remote libSQL connection: {reason}")
+
+    method.__name__ = method.__qualname__ = name
+    method.__doc__ = f"Not available on a server: {reason}. Raises NotSupportedError."
+    return method
 
 
 def check_autocommit(value: object) -> Autocommit:
@@ -50,6 +66,18 @@ class Connection:
       UPDATE, DELETE or REPLACE outside a transaction, and `commit()` ends it; `isolation_level=None` turns this off.
     """
 
+    # the DB-API's optional extension, as on sqlite3.Connection: `connection.IntegrityError` and the rest
+    Warning = sqlite3.Warning
+    Error = sqlite3.Error
+    InterfaceError = sqlite3.InterfaceError
+    DatabaseError = sqlite3.DatabaseError
+    DataError = sqlite3.DataError
+    OperationalError = sqlite3.OperationalError
+    IntegrityError = sqlite3.IntegrityError
+    InternalError = sqlite3.InternalError
+    ProgrammingError = sqlite3.ProgrammingError
+    NotSupportedError = sqlite3.NotSupportedError
+
     row_factory: Callable[[Any, tuple[Any, ...]], Any] | None
     text_factory: Callable[[bytes], Any]
     """Makes TEXT values from their UTF-8 bytes, as in sqlite3: `str` (the default), `bytes`, or any callable."""
@@ -61,8 +89,12 @@ class Connection:
         autocommit: Autocommit = sqlite3.LEGACY_TRANSACTION_CONTROL,
         isolation_level: str | None = "",
         check_same_thread: bool = True,
+        read_only: bool = False,
     ) -> None:
         self._stream = stream
+        self._read_only = read_only
+        self._writes: dict[str, bool] = {}  # per statement: whether the server says it writes (mode=ro)
+        self._trace: Callable[[str], object] | None = None
         self._check_same_thread = check_same_thread
         self._thread = threading.get_ident()
         self._autocommit = check_autocommit(autocommit)
@@ -167,10 +199,109 @@ class Connection:
     def executescript(self, sql_script: str, /) -> Cursor:
         return self.cursor().executescript(sql_script)
 
+    @property
+    def total_changes(self) -> int:
+        """Rows changed by INSERT, UPDATE and DELETE statements on this connection, as SQLite counts them. Counted
+        by the server per stream: it starts again from 0 when an expired stream is replaced."""
+        self._check_open()
+        (result,) = self._run_with([], [_query("SELECT total_changes()")], internal=1)
+        if isinstance(result, hrana.Error):
+            raise errors.from_hrana(result)
+        ((changes,),) = hrana.StmtResult.decode(result["result"]).rows
+        return changes if isinstance(changes, int) else 0
+
+    def set_trace_callback(self, trace_callback: Callable[[str], object] | None, /) -> None:
+        """Call `trace_callback` with each statement that runs, its parameters written in, as sqlite3 does (also
+        for the BEGIN, COMMIT and ROLLBACK it sends itself); None turns it off. Exceptions it raises are ignored.
+
+        The statements are traced when the server's answer comes back. A statement the server refused to prepare
+        (a syntax error, a missing table) is not traced, as in sqlite3; for a script, every statement is traced if
+        the script succeeded, none if it failed.
+        """
+        self._check_open()
+        self._trace = trace_callback
+
+    def getconfig(self, op: int, /) -> bool:
+        """Only `SQLITE_DBCONFIG_ENABLE_FKEY` on a server, read as `PRAGMA foreign_keys`."""
+        self._check_open()
+        self._check_config(op)
+        (result,) = self._run_with([], [_query("PRAGMA foreign_keys")], internal=1)
+        if isinstance(result, hrana.Error):
+            raise errors.from_hrana(result)
+        ((enabled,),) = hrana.StmtResult.decode(result["result"]).rows
+        return bool(enabled)
+
+    def setconfig(self, op: int, enable: bool = True, /) -> None:
+        """Only `SQLITE_DBCONFIG_ENABLE_FKEY` on a server, set as `PRAGMA foreign_keys`: like every session
+        setting, it is set again on a new stream when an expired one is replaced."""
+        self._check_open()
+        self._check_config(op)
+        self._run_plain(f"PRAGMA foreign_keys = {'ON' if enable else 'OFF'}", trace=False)
+
+    def _check_config(self, op: int) -> None:
+        op = operator.index(op)
+        if op == sqlite3.SQLITE_DBCONFIG_ENABLE_FKEY:
+            return
+        if op not in _DBCONFIG_OPS:
+            raise ValueError(f"unknown config 'op': {op}")
+        raise sqlite3.NotSupportedError(
+            f"setconfig() and getconfig() take only SQLITE_DBCONFIG_ENABLE_FKEY on a remote libSQL connection, "
+            f"not {_DBCONFIG_OPS[op]}"
+        )
+
+    create_function = _unsupported("create_function", "Python functions can't run inside the server")
+    create_aggregate = _unsupported("create_aggregate", "Python functions can't run inside the server")
+    create_window_function = _unsupported("create_window_function", "Python functions can't run inside the server")
+    create_collation = _unsupported("create_collation", "Python functions can't run inside the server")
+    set_authorizer = _unsupported("set_authorizer", "the server doesn't call back into Python")
+    set_progress_handler = _unsupported(
+        "set_progress_handler", "the server doesn't call back into Python; http_timeout bounds how long a call waits"
+    )
+    interrupt = _unsupported(
+        "interrupt", "a statement running on the server can't be interrupted; http_timeout bounds how long a call waits"
+    )
+    backup = _unsupported("backup", "there is no local database file; export the database from the server")
+    serialize = _unsupported("serialize", "there is no local database file; export the database from the server")
+    deserialize = _unsupported("deserialize", "there is no local database file to replace")
+    iterdump = _unsupported("iterdump", "not implemented for a server yet; export the database from the server")
+    blobopen = _unsupported("blobopen", "incremental blob I/O needs a local database; read and write whole values")
+    load_extension = _unsupported("load_extension", "extensions are loaded by the server, not by its clients")
+    enable_load_extension = _unsupported(
+        "enable_load_extension", "extensions are loaded by the server, not by its clients"
+    )
+    getlimit = _unsupported("getlimit", "the server's limits are set on the server")
+    setlimit = _unsupported("setlimit", "the server's limits are set on the server")
+
     def _run_statement(self, sql: str, request: hrana.Json) -> hrana.StreamResult:
         """Run one statement, preceded by the BEGIN the transaction mode calls for, in the same round trip."""
-        (result,) = self._run_with(self._begin_for(sql), [request])
+        begin = self._begin_for(sql)
+        self._refuse_writes(sql, begin)
+        (result,) = self._run_with(begin, [request])
         return result
+
+    def _refuse_writes(self, sql: str, begin: list[hrana.Json]) -> None:
+        """On a read-only (`mode=ro`) connection, refuse a statement that writes, as SQLite does: with
+        "attempt to write a readonly database". The server's `describe` says which statements write; its answer is
+        kept per statement, so only the first run of each costs a round trip."""
+        if not self._read_only:
+            return
+        writes = self._writes.get(sql)
+        if writes is None:
+            self._check_open()
+            (described,) = self._stream.run([hrana.describe_request(sql)])
+            if isinstance(described, hrana.Error):
+                return  # the statement itself will fail, with the error it should
+            writes = not described["result"]["is_readonly"]
+            if len(self._writes) >= _WRITES_CACHE_SIZE:
+                self._writes.clear()
+            self._writes[sql] = writes
+        if writes:
+            if begin:  # sqlite3 has begun the transaction when the write fails
+                self._run_with(begin, [])
+            error = sqlite3.OperationalError("attempt to write a readonly database")
+            error.sqlite_errorcode = sqlite3.SQLITE_READONLY
+            error.sqlite_errorname = "SQLITE_READONLY"
+            raise error
 
     def _run_script(self, sql_script: str) -> list[hrana.StreamResult]:
         """Run a script as sqlite3's executescript() does: in legacy mode an open transaction is committed first;
@@ -180,15 +311,22 @@ class Connection:
             prefix = [_execute("BEGIN")]  # the transaction autocommit=False keeps open
         elif self._autocommit == sqlite3.LEGACY_TRANSACTION_CONTROL and self._stream.in_transaction:
             prefix = [_execute("COMMIT")]
-        return self._run_with(prefix, [hrana.sequence_request(sql_script), _query("SELECT last_insert_rowid()")])
+        requests = [hrana.sequence_request(sql_script), _query("SELECT last_insert_rowid()")]
+        return self._run_with(prefix, requests, internal=1)
 
-    def _run_with(self, prefix: list[hrana.Json], requests: list[hrana.Json]) -> list[hrana.StreamResult]:
-        """Run the requests after transaction control (`prefix`) in one round trip; raise if the prefix fails."""
+    def _run_with(
+        self, prefix: list[hrana.Json], requests: list[hrana.Json], *, internal: int = 0
+    ) -> list[hrana.StreamResult]:
+        """Run the requests after transaction control (`prefix`) in one round trip; raise if the prefix fails. The
+        last `internal` requests are pylibsql's own, not traced."""
         self._check_open()
         if not prefix and not requests:
             return []
         # a PRAGMA after our BEGIN runs inside a transaction: not a session setting to replay
-        results = self._stream.run([*prefix, *requests], session=not prefix)
+        sent = [*prefix, *requests]
+        results = self._stream.run(sent, session=not prefix)
+        if self._trace is not None:
+            self._call_trace(sent[: len(sent) - internal], results)
         for result in results[: len(prefix)]:
             if isinstance(result, hrana.Error):
                 raise errors.from_hrana(result)
@@ -217,11 +355,22 @@ class Connection:
         elif self._stream.in_transaction:
             self._run_plain(statement)
 
-    def _run_plain(self, sql: str) -> None:
+    def _run_plain(self, sql: str, *, trace: bool = True) -> None:
         """Run transaction control SQL as is, raising if it fails."""
-        (result,) = self._stream.run([_execute(sql)])
+        (result,) = self._run_with([], [_execute(sql)], internal=0 if trace else 1)
         if isinstance(result, hrana.Error):
             raise errors.from_hrana(result)
+
+    def _call_trace(self, requests: list[hrana.Json], results: list[hrana.StreamResult]) -> None:
+        callback = self._trace
+        if callback is None:
+            return
+        for request, result in zip(requests, results, strict=False):
+            for sql in _statements_run(request, result):
+                try:
+                    callback(sql)
+                except Exception:  # noqa: BLE001, S110 (sqlite3 ignores them too)
+                    pass
 
     def _check_open(self) -> None:
         self._check_thread()
@@ -238,6 +387,47 @@ class Connection:
                 "SQLite objects created in a thread can only be used in that same thread. The object was created "
                 f"in thread id {self._thread} and this is thread id {current}."
             )
+
+
+def _statements_run(request: hrana.Json, result: hrana.StreamResult) -> Iterator[str]:
+    """The statements of a request that ran on the server, as sqlite3 traces them: with their parameters."""
+    match request["type"]:
+        case "execute":
+            if _ran(result):
+                yield _expanded(request["stmt"])
+        case "batch" if not isinstance(result, hrana.Error):
+            outcome = result["result"]
+            for step, ok, error in zip(
+                request["batch"]["steps"], outcome["step_results"], outcome["step_errors"], strict=True
+            ):
+                if ok is not None or (error is not None and _ran(hrana.Error.decode(error))):
+                    yield _expanded(step["stmt"])
+        case "sequence" if not isinstance(result, hrana.Error):
+            yield from _split_script(request["sql"])
+
+
+def _ran(result: hrana.StreamResult) -> bool:
+    """Whether a statement ran, rather than being refused before it could (a parse error, a missing table)."""
+    if not isinstance(result, hrana.Error):
+        return True
+    code = result.code or ""
+    return code.startswith("SQLITE_") and code != "SQLITE_UNKNOWN"
+
+
+def _expanded(statement: hrana.Json) -> str:
+    named = {item["name"]: item["value"] for item in statement.get("named_args", ())}
+    return expand(statement["sql"], statement.get("args", []), named)
+
+
+def _split_script(script: str) -> Iterator[str]:
+    """A script's statements as SQLite reads them one by one: each up to its `;`, with what comes before it."""
+    start = 0
+    for index, char in enumerate(script):
+        if char == ";" and sqlite3.complete_statement(script[start : index + 1]):
+            yield script[start : index + 1]
+            start = index + 1
+    if script[start:].strip():
+        yield script[start:]
 
 
 def _execute(sql: str) -> hrana.Json:

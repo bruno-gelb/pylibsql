@@ -95,3 +95,18 @@ def test_errors_never_show_the_token() -> None:
 )
 def test_follow_base_url(base_url: str | None, expected: str) -> None:
     assert follow_base_url("https://db.turso.io", base_url) == expected
+
+
+@pytest.mark.parametrize(
+    ("query", "read_only"), [("", False), ("?mode=ro", True), ("?mode=rw", False), ("?mode=rwc", False)]
+)
+def test_mode(query: str, read_only: bool) -> None:
+    remote = parse_remote(f"libsql://db.example.com{query}")
+    assert remote.read_only is read_only
+    assert remote.url == "https://db.example.com"
+
+
+@pytest.mark.parametrize("mode", ["memory", "RO", ""])
+def test_bad_mode(mode: str) -> None:
+    with pytest.raises(sqlite3.InterfaceError, match="mode must be ro, rw or rwc"):
+        parse_remote(f"libsql://db.example.com?mode={mode}")

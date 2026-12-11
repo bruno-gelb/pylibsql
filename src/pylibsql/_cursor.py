@@ -104,7 +104,10 @@ class Cursor:
             steps.append(hrana.step(hrana.stmt(sql, args, named_args or None, want_rows=False), condition))
 
         requests = [hrana.batch_request(steps)] if steps else []
-        results = connection._run_with(connection._begin_for(sql), requests)
+        begin = connection._begin_for(sql)
+        if steps:
+            connection._refuse_writes(sql, begin)
+        results = connection._run_with(begin, requests)
         total = 0
         if results:
             (result,) = results
@@ -134,6 +137,11 @@ class Cursor:
         if "\0" in sql_script:
             raise ValueError("embedded null character")
         sql_script.encode()  # a lone surrogate raises UnicodeEncodeError, as in sqlite3
+        if self._connection._read_only:
+            raise sqlite3.NotSupportedError(
+                "executescript() is not available on a read-only (mode=ro) remote libSQL connection: a script can't "
+                "be checked for writes before it runs; use execute()"
+            )
         script, last_rowid = self._connection._run_script(sql_script)
         if not isinstance(last_rowid, hrana.Error):
             ((rowid,),) = hrana.StmtResult.decode(last_rowid["result"]).rows
