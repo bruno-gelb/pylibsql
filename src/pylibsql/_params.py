@@ -1,0 +1,194 @@
+"""Binding parameters the way sqlite3 does it, for a statement that runs on a server.
+
+sqlite3 checks the parameters against the statement SQLite has prepared: how many it uses and their names. The
+statement is prepared on the server here, so `placeholders()` finds the same thing in the SQL with SQLite's rules,
+and `bind()` checks the parameters against it with sqlite3's errors, adapts each value as sqlite3 does
+(`sqlite3.register_adapter`, `__conform__`) and returns them as Hrana args.
+"""
+
+import sqlite3
+from collections.abc import Callable
+from typing import Any
+
+from pylibsql import _hrana as hrana
+
+type Placeholders = list[str | None]
+"""The statement's parameters by index (index 1 first): the name as written (":a", "@a", "$a", "?2"), or None for a
+nameless `?` and for an index no placeholder takes."""
+
+_BASE_TYPES = (int, float, str, bytearray)
+
+
+def placeholders(sql: str) -> Placeholders | None:
+    """The parameters of the one statement in `sql`, numbered as SQLite numbers them.
+
+    None if more than whitespace and comments follows the first `;`: that is a second statement (or a trigger body,
+    whose `;` would need SQLite's parser to tell apart), and the server is left to refuse or run it.
+    """
+    names: set[str] = set()
+    slots: dict[int, str | None] = {}
+    count = 0
+    i, end = 0, len(sql)
+    ended = False
+    while i < end:
+        char = sql[i]
+        if char.isspace():
+            i += 1
+        elif sql.startswith("--", i):
+            newline = sql.find("\n", i)
+            i = end if newline < 0 else newline + 1
+        elif sql.startswith("/*", i):
+            close = sql.find("*/", i + 2)
+            i = end if close < 0 else close + 2
+        elif ended:
+            return None
+        elif char == ";":
+            ended = True
+            i += 1
+        elif char in "'\"`":
+            i = _skip_quoted(sql, i, char)
+        elif char == "[":
+            close = sql.find("]", i)
+            i = end if close < 0 else close + 1
+        elif char == "?":
+            j = i + 1
+            while j < end and sql[j].isdigit():
+                j += 1
+            if j > i + 1:
+                index = int(sql[i + 1 : j])
+                slots.setdefault(index, sql[i:j])
+            else:
+                index = count + 1
+                slots[index] = None
+            count = max(count, index)
+            i = j
+        elif char in ":@$":
+            j = _skip_name(sql, i + 1, dollar=char == "$")
+            if j == i + 1:  # a lone ":" is SQLite's error to report
+                i += 1
+                continue
+            name = sql[i:j]
+            if name not in names:
+                count += 1
+                names.add(name)
+                slots[count] = name
+            i = j
+        elif _is_id_char(char):
+            i = _skip_name(sql, i, dollar=False)
+        else:
+            i += 1
+    return [slots.get(index) for index in range(1, count + 1)]
+
+
+def bind(sql: str, parameters: object) -> tuple[list[hrana.Json], dict[str, hrana.Json]]:
+    """The parameters as Hrana args, checked and adapted as sqlite3 does, or sqlite3's exception.
+
+    A sequence gives positional args, one per index; a dict gives named args, under each name as the SQL writes it
+    (libsql-server binds a named placeholder only by its name).
+    """
+    is_dict = isinstance(parameters, dict)
+    if not is_dict and not hasattr(type(parameters), "__getitem__"):
+        raise sqlite3.ProgrammingError("parameters are of unsupported type")
+    wanted = placeholders(sql)
+    if wanted is None:
+        return [], {}  # several statements: the server refuses them before looking at parameters
+    adapt = _adapter()
+    if is_dict:
+        named: dict[str, hrana.Json] = {}
+        get: Callable[[Any], Any] = parameters.__getitem__
+        for index, name in enumerate(wanted, start=1):
+            if name is None:
+                raise sqlite3.ProgrammingError(
+                    f"Binding {index} has no name, but you supplied a dictionary (which has only names)."
+                )
+            try:
+                value = get(name[1:])
+            except KeyError:
+                raise sqlite3.ProgrammingError(f"You did not supply a value for binding parameter {name}.") from None
+            named[name] = _encode(index, adapt(value))
+        return [], named
+
+    supplied = len(parameters)  # ty: ignore[invalid-argument-type]
+    if supplied != len(wanted):
+        raise sqlite3.ProgrammingError(
+            f"Incorrect number of bindings supplied. The current statement uses {len(wanted)}, and there are "
+            f"{supplied} supplied."
+        )
+    args: list[hrana.Json] = []
+    for index, name in enumerate(wanted, start=1):
+        if name is not None and not name.startswith("?"):
+            raise sqlite3.ProgrammingError(
+                f"Binding {index} ('{name}') is a named parameter, but you supplied a sequence which requires "
+                "nameless (qmark) placeholders."
+            )
+        args.append(_encode(index, adapt(parameters[index - 1])))  # ty: ignore[not-subscriptable]
+    return args, {}
+
+
+def _adapter() -> Callable[[object], object]:
+    """sqlite3's adaptation: a registered adapter for the exact type, else `__conform__`, else the value itself.
+    The four base types skip it, unless an adapter was registered for one of them."""
+    adapters = sqlite3.adapters
+    protocol = sqlite3.PrepareProtocol
+    base_adapted = any(kind in _BASE_TYPES for kind, _ in adapters)
+
+    def adapt(value: object) -> object:
+        kind = type(value)
+        if kind in _BASE_TYPES and not base_adapted:
+            return value
+        adapter = adapters.get((kind, protocol))
+        if adapter is not None:
+            return adapter(value)
+        conform = getattr(value, "__conform__", None)
+        if conform is not None:
+            adapted = conform(protocol)
+            if adapted is not None:
+                return adapted
+        return value
+
+    return adapt
+
+
+def _encode(index: int, value: object) -> hrana.Json:
+    if value is None or isinstance(value, int | float | str | bytes | bytearray | memoryview):
+        return hrana.encode_value(value)
+    try:
+        return hrana.encode_value(memoryview(value).tobytes())  # ty: ignore[invalid-argument-type]
+    except TypeError as e:
+        # memoryview names the type as C does, which is how sqlite3 names it too ('decimal.Decimal', but 'P')
+        type_name = str(e).rpartition("not '")[2].rstrip("'") or type(value).__name__
+        raise sqlite3.ProgrammingError(
+            f"Error binding parameter {index}: type '{type_name}' is not supported"
+        ) from None
+
+
+def _skip_quoted(sql: str, start: int, quote: str) -> int:
+    i = start + 1
+    while True:
+        close = sql.find(quote, i)
+        if close < 0:
+            return len(sql)
+        if sql.startswith(quote * 2, close):  # a doubled quote is the quote itself
+            i = close + 2
+            continue
+        return close + 1
+
+
+def _skip_name(sql: str, start: int, *, dollar: bool) -> int:
+    """The end of a name: SQLite's identifier characters, and for a `$name` also `::` and a `(...)` suffix (TCL)."""
+    i, end = start, len(sql)
+    while i < end:
+        if _is_id_char(sql[i]):
+            i += 1
+        elif dollar and sql.startswith("::", i):
+            i += 2
+        elif dollar and sql[i] == "(" and i > start:
+            close = sql.find(")", i)
+            return end if close < 0 else close + 1
+        else:
+            break
+    return i
+
+
+def _is_id_char(char: str) -> bool:
+    return char.isalnum() or char in "_$" or ord(char) >= 0x80

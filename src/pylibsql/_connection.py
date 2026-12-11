@@ -50,6 +50,8 @@ class Connection:
     """
 
     row_factory: Callable[[Any, tuple[Any, ...]], Any] | None
+    text_factory: Callable[[bytes], Any]
+    """Makes TEXT values from their UTF-8 bytes, as in sqlite3: `str` (the default), `bytes`, or any callable."""
 
     def __init__(
         self,
@@ -63,6 +65,7 @@ class Connection:
         self._isolation_level = check_isolation_level(isolation_level)
         self._pending_begin = self._autocommit is False  # sqlite3 opens the transaction in connect()
         self.row_factory = None
+        self.text_factory = str
         self._last_insert_rowid = 0  # SQLite's value on a new connection
         self._closed = False
 
